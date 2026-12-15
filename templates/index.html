@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bitcoin Daily Forecasting Dashboard</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+  {{ bokeh_css | safe }}
+  {{ bokeh_js | safe }}
+</head>
+<body>
+
+  <!-- ==================================================================== -->
+  <!-- HEADER & NAVIGASI ATAS                                               -->
+  <!-- ==================================================================== -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div>
+        <h1 class="brand-title">Bitcoin Daily Forecasting Dashboard</h1>
+        <p class="brand-subtitle">
+          Dataset Kaggle (btcusd_1-min_data) • Data Latih: {{ payload.train_range }} ({{ payload.train_days }} hari) • Data Uji: {{ payload.test_range }} ({{ payload.test_days }} hari)
+        </p>
+      </div>
+
+      <div class="toolbar-actions">
+        <div class="mode-switch">
+          <a href="{{ url_for('index', date=selected_date, mode='wf', flt=flt) }}" class="mode-btn {% if mode == 'wf' %}active{% endif %}">
+            Walk-Forward
+          </a>
+          <a href="{{ url_for('index', date=selected_date, mode='st', flt=flt) }}" class="mode-btn {% if mode == 'st' %}active{% endif %}">
+            Static (Jan–Okt)
+          </a>
+        </div>
+
+        <a href="{{ url_for('index', date='next', mode=mode, flt=flt) }}#inspektor" class="btn-outline btn-highlight">
+          Proyeksi Besok (t+1): {{ payload.next_day.target_date }}
+        </a>
+
+        <a href="{{ url_for('download_csv') }}" class="btn-outline">
+          Unduh CSV Hasil Uji
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main class="dashboard-wrap">
+
+    <!-- ==================================================================== -->
+    <!-- BAGIAN 1: KOLOM KPI KIRI + GRID 2x2 GRAFIK BOKEH UTAMA               -->
+    <!-- ==================================================================== -->
+    <section class="bi-main-grid">
+
+      <!-- KOLOM KIRI: 4 KARTU KPI BERTUMPUK SEJAJAR RATA ATAS-BAWAH -->
+      <div class="kpi-stack">
+        <div class="kpi-card">
+          <div class="kpi-label">Rata-Rata Error (MAPE)</div>
+          <div class="kpi-period">DATA UJI NOV–DES 2025</div>
+          <div class="kpi-big">{{ "%.2f"|format(summary_active.mape) }}%</div>
+          <div class="kpi-sub">MAE: ${{ "{:,.0f}".format(summary_active.mae) }} • RMSE: ${{ "{:,.0f}".format(summary_active.rmse) }}</div>
+        </div>
+
+        <div class="kpi-card">
+          <div class="kpi-label">Koefisien Determinasi (R²)</div>
+          <div class="kpi-period">KESESUAIAN TREN HARGA</div>
+          <div class="kpi-big">{{ "%.4f"|format(summary_active.r2) }}</div>
+          <div class="kpi-sub">Cakupan Interval 90%: {{ "%.1f"|format(summary_active.cov90) }}%</div>
+        </div>
+
+        <div class="kpi-card slate">
+          <div class="kpi-label">F1-Score Klasifikasi Arah</div>
+          <div class="kpi-period">PREDIKSI NAIK VS TURUN</div>
+          <div class="kpi-big">{{ "%.2f"|format(cls_active.f1_weighted) }}%</div>
+          <div class="kpi-sub">
+            Precision: {{ "%.1f"|format(cls_active.precision_weighted) }}% • Recall: {{ "%.1f"|format(cls_active.recall_weighted) }}%
+          </div>
+        </div>
+
+        <div class="kpi-card amber">
+          <div class="kpi-label">Proyeksi Harian (t+1)</div>
+          <div class="kpi-period">TARGET {{ payload.next_day.target_date }}</div>
+          <div class="kpi-big">${{ "{:,.0f}".format(payload.next_day.pred_close) }}</div>
+          <div class="kpi-sub">
+            Return: {{ "%+.2f"|format(payload.next_day.pred_ret_pct) }}% ({{ payload.next_day.source }})
+          </div>
+        </div>
+      </div>
+
+      <!-- KANAN: GRID 2x2 GRAFIK UTAMA (SETIAP BARIS SAMA TINGGI) -->
+      <div class="charts-2x2">
+
+        <!-- Baris 1 Kiri: Tren Aktual vs Prediksi Harian -->
+        <div class="bi-card">
+          <div class="card-head">
+            <h2 class="card-title">Tren Aktual vs Prediksi Harian Bitcoin</h2>
+            <span class="card-note">Sorot tanggal: {{ selected_date }}</span>
+          </div>
+          <div class="chart-fill">
+            {{ bokeh_divs.forecast_line | safe }}
+          </div>
+        </div>
+
+        <!-- Baris 1 Kanan: Rata-Rata Harga Bulanan (Menggantikan Kotak Kosong) -->
+        <div class="bi-card">
+          <div class="card-head">
+            <h2 class="card-title">Rata-Rata Harga Bulanan (Latih vs Uji)</h2>
+            <span class="card-note">Abu: Jan–Okt • Teal: Nov–Des</span>
+          </div>
+          <div class="chart-fill">
+            {{ bokeh_divs.monthly_avg | safe }}
+          </div>
+        </div>
+
+        <!-- Baris 2 Kiri: Variansi Error Harian (%) -->
+        <div class="bi-card">
+          <div class="card-head">
+            <h2 class="card-title">Variansi Error Harian (%)</h2>
+            <span class="card-note">Simpangan prediksi terhadap aktual</span>
+          </div>
+          <div class="chart-fill">
+            {{ bokeh_divs.error_variance | safe }}
+          </div>
+        </div>
+
+        <!-- Baris 2 Kanan: Donut Distribusi Ketepatan (Legenda Rapi di Bawah) -->
+        <div class="bi-card">
+          <div class="card-head">
+            <h2 class="card-title">Distribusi Ketepatan Harian</h2>
+            <span class="card-note">{{ payload.test_days }} Hari Uji</span>
+          </div>
+          <div class="donut-box">
+            {{ bokeh_divs.verdict_donut | safe }}
+          </div>
+          <div class="donut-legend">
+            <div class="dl-item">
+              <span class="dl-title"><i class="dl-dot" style="background:#0D9488;"></i>Akurat ≤1.5%</span>
+              <span class="dl-val">{{ verdict_stats.ok_count }} hari ({{ verdict_stats.ok_pct }}%)</span>
+            </div>
+            <div class="dl-item">
+              <span class="dl-title"><i class="dl-dot" style="background:#F59E0B;"></i>Dekat 1.5–3%</span>
+              <span class="dl-val">{{ verdict_stats.warn_count }} hari ({{ verdict_stats.warn_pct }}%)</span>
+            </div>
+            <div class="dl-item">
+              <span class="dl-title"><i class="dl-dot" style="background:#E11D48;"></i>Meleset &gt;3%</span>
+              <span class="dl-val">{{ verdict_stats.bad_count }} hari ({{ verdict_stats.bad_pct }}%)</span>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- ==================================================================== -->
+    <!-- BAGIAN 2: SKOR EVALUASI KLASIFIKASI ARAH & PERBANDINGAN BASELINE     -->
+    <!-- ==================================================================== -->
+    <div class="section-heading">
+      <h2>Evaluasi Klasifikasi Arah (Precision, Recall, F1-Score) &amp; Perbandingan Baseline</h2>
+      <span>Evaluasi pada 61 hari periode pengujian (1 November – 31 Desember 2025)</span>
+    </div>
+
+    <section class="eval-grid">
+
+      <!-- Kartu 1: Grafik Skor Evaluasi -->
+      <div class="bi-card">
+        <div class="card-head">
+          <h3 class="card-title">Skor Evaluasi Klasifikasi Arah</h3>
+          <span class="card-note">Accuracy, Precision, Recall, F1</span>
+        </div>
+        <div class="chart-fill">
+          {{ bokeh_divs.cls_metrics | safe }}
+        </div>
+      </div>
+
+      <!-- Kartu 2: Confusion Matrix -->
+      <div class="bi-card">
+        <div class="card-head">
+          <h3 class="card-title">Confusion Matrix Arah Harian</h3>
+          <span class="card-note">Kelas Naik vs Turun</span>
+        </div>
+        <div class="chart-fill">
+          {{ bokeh_divs.confusion_matrix | safe }}
+        </div>
+      </div>
+
+      <!-- Kartu 3: Tabel Rincian Skor Evaluasi & Perbandingan Metode -->
+      <div class="bi-card">
+        <div class="card-head">
+          <h3 class="card-title">Rincian Skor Evaluasi</h3>
+          <span class="card-note">Regresi &amp; Klasifikasi</span>
+        </div>
+
+        <table class="metrics-mini-table">
+          <thead>
+            <tr>
+              <th>Kelas Arah</th>
+              <th>Precision</th>
+              <th>Recall</th>
+              <th>F1-Score</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Naik (1)</strong></td>
+              <td>{{ "%.2f"|format(cls_active.naik.precision) }}%</td>
+              <td>{{ "%.2f"|format(cls_active.naik.recall) }}%</td>
+              <td>{{ "%.2f"|format(cls_active.naik.f1) }}%</td>
+            </tr>
+            <tr>
+              <td><strong>Turun (0)</strong></td>
+              <td>{{ "%.2f"|format(cls_active.turun.precision) }}%</td>
+              <td>{{ "%.2f"|format(cls_active.turun.recall) }}%</td>
+              <td>{{ "%.2f"|format(cls_active.turun.f1) }}%</td>
+            </tr>
+            <tr>
+              <td><strong>Tertimbang</strong></td>
+              <td><strong>{{ "%.2f"|format(cls_active.precision_weighted) }}%</strong></td>
+              <td><strong>{{ "%.2f"|format(cls_active.recall_weighted) }}%</strong></td>
+              <td><strong>{{ "%.2f"|format(cls_active.f1_weighted) }}%</strong></td>
+            </tr>
+          </tbody>
+        </table>
+
+        <div class="subtable-title">Perbandingan Error Harga Antar Skema</div>
+        <table class="metrics-mini-table">
+          <thead>
+            <tr>
+              <th>Metode</th>
+              <th>MAE ($)</th>
+              <th>MAPE</th>
+              <th>R²</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Walk-Forward</strong></td>
+              <td>${{ "{:,.0f}".format(payload.summary.wf.mae) }}</td>
+              <td><strong style="color:#0F766E;">{{ "%.2f"|format(payload.summary.wf.mape) }}%</strong></td>
+              <td>{{ "%.4f"|format(payload.summary.wf.r2) }}</td>
+            </tr>
+            <tr>
+              <td>Static Jan–Okt</td>
+              <td>${{ "{:,.0f}".format(payload.summary.st.mae) }}</td>
+              <td>{{ "%.2f"|format(payload.summary.st.mape) }}%</td>
+              <td>{{ "%.4f"|format(payload.summary.st.r2) }}</td>
+            </tr>
+            <tr>
+              <td>Naive (H-1)</td>
+              <td>${{ "{:,.0f}".format(payload.summary.naive.mae) }}</td>
+              <td>{{ "%.2f"|format(payload.summary.naive.mape) }}%</td>
+              <td>{{ "%.4f"|format(payload.summary.naive.r2) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+    </section>
+
+    <!-- ==================================================================== -->
+    <!-- BAGIAN 3: INSPEKTOR TANGGAL & TABEL DETAIL DATA TESTING              -->
+    <!-- ==================================================================== -->
+    <section class="inspector-grid" id="inspektor">
+
+      <!-- Kiri: Inspektor Tanggal Terpilih / Proyeksi Besok -->
+      <div class="bi-card">
+        <div class="card-head">
+          <h3 class="card-title">
+            {% if is_next_focus %}
+              Detail Proyeksi Besok (t+1)
+            {% else %}
+              Inspektor Tanggal Uji: {{ selected_row.date }}
+            {% endif %}
+          </h3>
+          {% if is_next_focus %}
+            <span class="badge warn">Proyeksi t+1</span>
+          {% else %}
+            <span class="badge {{ selected_row.verdict_level }}">{{ selected_row.verdict_label }}</span>
+          {% endif %}
+        </div>
+
+        <form class="date-form" method="GET" action="{{ url_for('index') }}#inspektor">
+          <input type="hidden" name="mode" value="{{ mode }}" />
+          <input type="hidden" name="flt" value="{{ flt }}" />
+          <a class="btn-step" href="{{ url_for('index', date=prev_date, mode=mode, flt=flt) }}#inspektor">◀ H-1</a>
+          <input type="date" name="date" value="{{ selected_date }}" min="{{ min_date }}" max="{{ max_date }}" />
+          <a class="btn-step" href="{{ url_for('index', date=next_date_step, mode=mode, flt=flt) }}#inspektor">H+1 ▶</a>
+          <button type="submit" class="btn-teal">Lihat</button>
+        </form>
+
+        {% if is_next_focus %}
+          <div class="detail-kv-grid">
+            <div class="kv-box">
+              <span>Close Terakhir ({{ payload.next_day.last_date }})</span>
+              <strong>${{ "{:,.2f}".format(payload.next_day.last_close) }}</strong>
+            </div>
+            <div class="kv-box">
+              <span>Estimasi Close ({{ payload.next_day.target_date }})</span>
+              <strong style="color: var(--accent-teal);">${{ "{:,.2f}".format(payload.next_day.pred_close) }}</strong>
+            </div>
+            <div class="kv-box">
+              <span>Estimasi Perubahan (%)</span>
+              <strong>{{ "%+.2f"|format(payload.next_day.pred_ret_pct) }}%</strong>
+            </div>
+            <div class="kv-box">
+              <span>Rentang Interval 90%</span>
+              <strong>${{ "{:,.0f}".format(payload.next_day.low90) }} – ${{ "{:,.0f}".format(payload.next_day.high90) }}</strong>
+            </div>
+          </div>
+          <div class="feature-strip-note">
+            <strong>Indikator Terakhir:</strong> VWAP Dist {{ "%+.2f"|format(payload.next_day.vwap_dist_pct) }}% •
+            Volatilitas {{ "%.2f"|format(payload.next_day.intraday_rv_pct) }}% •
+            Buy Vol {{ "%.1f"|format(payload.next_day.buy_vol_pct) }}% •
+            RSI-14 {{ "%.1f"|format(payload.next_day.rsi_14) }}
+          </div>
+        {% else %}
+          <div class="detail-kv-grid">
+            <div class="kv-box">
+              <span>Harga Close H-1</span>
+              <strong>${{ "{:,.2f}".format(selected_row.base_close) }}</strong>
+            </div>
+            <div class="kv-box">
+              <span>Harga Aktual ({{ selected_row.date }})</span>
+              <strong>${{ "{:,.2f}".format(selected_row.actual_close) }} ({{ "%+.2f"|format(selected_row.actual_ret_pct) }}%)</strong>
+            </div>
+            <div class="kv-box">
+              <span>Harga Prediksi Model</span>
+              <strong style="color: var(--accent-teal);">${{ "{:,.2f}".format(selected_row.pred_close) }} ({{ "%+.2f"|format(selected_row.pred_ret_pct) }}%)</strong>
+            </div>
+            <div class="kv-box">
+              <span>Selisih &amp; Error (APE)</span>
+              <strong>${{ "{:+,.2f}".format(selected_row.diff_usd) }} ({{ "%.2f"|format(selected_row.ape) }}%)</strong>
+            </div>
+            <div class="kv-box">
+              <span>Rentang Interval 90%</span>
+              <strong>${{ "{:,.0f}".format(selected_row.low90) }} – ${{ "{:,.0f}".format(selected_row.high90) }}</strong>
+            </div>
+            <div class="kv-box">
+              <span>Kesesuaian Arah Harian</span>
+              <strong>{% if selected_row.dir_match %}Tepat (Searah){% else %}Berlawanan{% endif %}</strong>
+            </div>
+          </div>
+          <div class="feature-strip-note">
+            <strong>Indikator H-1:</strong> VWAP Dist {{ "%+.2f"|format(selected_row.vwap_dist_pct) }}% •
+            Volatilitas {{ "%.2f"|format(selected_row.intraday_rv_pct) }}% •
+            Buy Vol {{ "%.1f"|format(selected_row.buy_vol_pct) }}% •
+            RSI-14 {{ "%.1f"|format(selected_row.rsi_14) }}
+          </div>
+        {% endif %}
+      </div>
+
+      <!-- Kanan: Tabel Detail 61 Hari Data Uji -->
+      <div class="bi-card">
+        <div class="card-head">
+          <h3 class="card-title">Tabel Detail Prediksi Harian — Data Uji (Nov–Des 2025)</h3>
+          <div class="filter-pills">
+            <a class="pill-link {% if flt == 'all' %}active{% endif %}" href="{{ url_for('index', date=selected_date, mode=mode, flt='all') }}#inspektor">Semua</a>
+            <a class="pill-link {% if flt == 'ok' %}active{% endif %}" href="{{ url_for('index', date=selected_date, mode=mode, flt='ok') }}#inspektor">Akurat</a>
+            <a class="pill-link {% if flt == 'warn' %}active{% endif %}" href="{{ url_for('index', date=selected_date, mode=mode, flt='warn') }}#inspektor">Cukup Dekat</a>
+            <a class="pill-link {% if flt == 'bad' %}active{% endif %}" href="{{ url_for('index', date=selected_date, mode=mode, flt='bad') }}#inspektor">Meleset</a>
+          </div>
+        </div>
+
+        <div class="table-scroll">
+          <table class="audit-table">
+            <thead>
+              <tr>
+                <th>Tanggal</th>
+                <th>Close H-1 ($)</th>
+                <th>Aktual ($)</th>
+                <th>Prediksi ($)</th>
+                <th>Selisih ($)</th>
+                <th>APE (%)</th>
+                <th>Interval 90% ($)</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for row in table_rows %}
+              <tr class="{% if not is_next_focus and row.date == selected_date %}active-row{% endif %}">
+                <td>
+                  <a class="date-link" href="{{ url_for('index', date=row.date, mode=mode, flt=flt) }}#inspektor">{{ row.date }}</a>
+                </td>
+                <td>${{ "{:,.2f}".format(row.base_close) }}</td>
+                <td>${{ "{:,.2f}".format(row.actual_close) }}</td>
+                <td>${{ "{:,.2f}".format(row.pred_close) }}</td>
+                <td>${{ "{:+,.2f}".format(row.diff_usd) }}</td>
+                <td>{{ "%.2f"|format(row.ape) }}%</td>
+                <td>${{ "{:,.0f}".format(row.low90) }} – ${{ "{:,.0f}".format(row.high90) }}</td>
+                <td><span class="badge {{ row.verdict_level }}">{{ row.verdict_label }}</span></td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+    </section>
+
+  </main>
+
+  {{ bokeh_script | safe }}
+</body>
+</html>
