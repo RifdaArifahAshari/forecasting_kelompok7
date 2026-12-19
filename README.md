@@ -1,37 +1,50 @@
 # forecasting_kelompok7
 
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/RifdaArifahAshari/forecasting_kelompok7/blob/main/bitcoin_forecasting_2025.ipynb)
+Dashboard statis interaktif **Bitcoin Daily Forecasting** berbasis HTML, CSS, JavaScript, dan Chart.js yang siap langsung dibuka melalui **GitHub Pages**:
 
-Proyek **Bitcoin Daily Forecasting Dashboard** menggunakan dataset publik Kaggle ([`mczielinski/bitcoin-historical-data`](https://www.kaggle.com/datasets/mczielinski/bitcoin-historical-data)).
+**Live URL (setelah GitHub Pages diaktifkan):**  
+`https://rifdaarifahashari.github.io/forecasting_kelompok7/`
 
-- **Data Latih (*Training*)**: Januari – Oktober 2025 (`304 hari`)
-- **Data Uji (*Testing*)**: November – Desember 2025 (`61 hari`) + Proyeksi `t+1`
-- **Metode**: *Walk-Forward Ensemble Forecasting* (`StandardScaler + Ridge` & `XGBoost`)
-- **Evaluasi**:
-  - Metrik Regresi Harga: **MAE ($), RMSE ($), MAPE (%), R² Score**, dan Cakupan Interval 90%
-  - Metrik Klasifikasi Arah Harian (*Naik vs Turun*): **Accuracy, Precision, Recall, F1-Score**, dan **Confusion Matrix**
-- **Visualisasi & Web**: **Bokeh** & **Flask**
+---
 
-## Struktur File
+## Fitur Utama (3 Menu)
+1. **Dashboard Utama (Overview)**: Ringkasan KPI terbaru, MAPE/RMSE/R², F1-Score arah Naik/Turun, grafik tren historis vs prediksi, rata-rata bulanan 2025, dan komposisi ketepatan.
+2. **Prediksi Tanggal (Interactive Forecast)**:
+   - Pilih tanggal spesifik atau rentang masa depan (7 hari hingga 5 tahun ke depan).
+   - **Jika tanggal sudah berlalu**: menampilkan perbandingan **Harga Prediksi vs Harga Aktual (Fakta)** lengkap dengan selisih `$`, `%`, dan status ketepatan.
+   - **Jika tanggal belum terlewat**: menampilkan **Proyeksi Harga** lengkap dengan perbandingan terhadap penutupan terakhir, tren 30 hari sebelumnya, dan rentang ketidakpastian (Interval 90%).
+3. **Evaluasi Model**: Detail metrik regresi (MAE, RMSE, MAPE, R²) dan klasifikasi arah (Accuracy, Precision, Recall, F1-Score, Confusion Matrix), grafik error harian, tabel lengkap uji Nov–Des 2025, serta tombol unduh CSV.
+
+---
+
+## Struktur Repositori
 ```text
-├── bitcoin_forecasting_2025.ipynb   # Notebook lengkap per-cell (siap Run All di Google Colab)
-├── app.py                           # Server web Flask
-├── charts.py                        # Komponen grafik interaktif Bokeh
-├── templates/
-│   └── index.html                   # Template HTML dashboard
-├── static/
-│   └── style.css                    # Stylesheet dashboard
+├── .github/
+│   ├── scripts/
+│   │   └── update_data.py        # Script pembaruan data & proyeksi otomatis
+│   └── workflows/
+│       └── update_data.yml       # Jadwal auto-update harian GitHub Actions
+├── index.html                    # Halaman utama (root GitHub Pages)
+├── css/
+│   └── style.css                 # Stylesheet clean & responsif
+├── js/
+│   └── app.js                    # Logika navigasi, kalkulasi metrik & Chart.js
 ├── data/
-│   ├── btc_daily_2025_clean.csv     # Data harian 2025 hasil preprocessing
-│   ├── test_predictions_nov_dec_2025.csv
-│   └── dashboard_payload.json       # Ringkasan evaluasi & prediksi untuk Flask
-├── Procfile                         # Konfigurasi deploy cloud (Render / Railway)
-└── requirements.txt                 # Daftar pustaka Python
+│   ├── btc_daily.csv             # Data historis harian Kaggle (2016 s.d. terbaru)
+│   ├── test_2025.csv             # Hasil evaluasi uji Nov–Des 2025
+│   └── forecast.csv              # Validasi 2026 & proyeksi hingga 5 tahun ke depan
+└── README.md
 ```
 
-## Cara Menjalankan Dashboard Flask di Lokal
-```bash
-pip install -r requirements.txt
-python app.py
-```
-Buka browser di `http://127.0.0.1:5000`.
+---
+
+## Panduan Aktivasi GitHub Pages & Auto-Update Data
+1. **Mengaktifkan GitHub Pages**:
+   - Buka repositori di GitHub → klik tab **Settings** → pilih menu **Pages**.
+   - Pada bagian **Build and deployment → Source**, pilih **Deploy from a branch**.
+   - Pilih branch **`main`** dan folder **`/ (root)`**, lalu klik **Save**.
+   - Tunggu 1–2 menit, lalu buka `https://rifdaarifahashari.github.io/forecasting_kelompok7/`.
+2. **Mengaktifkan Auto-Update Data (GitHub Actions)**:
+   - Buka tab **Settings** → **Actions** → **General**.
+   - Pada bagian **Workflow permissions**, pilih **Read and write permissions** lalu klik **Save**.
+   - Workflow `.github/workflows/update_data.yml` akan memperbarui file di `data/` secara otomatis setiap hari pukul 01:00 UTC, atau dapat dijalankan manual kapan saja lewat tab **Actions → Update Bitcoin Data & Forecast → Run workflow**.

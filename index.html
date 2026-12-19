@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bitcoin Daily Forecasting Dashboard</title>
+  <link rel="stylesheet" href="css/style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+</head>
+<body>
+
+  <!-- Header & Navigasi Utama -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-badge">BTC-USD</span>
+        <div>
+          <h1 class="brand-title">Bitcoin Daily Forecasting Dashboard</h1>
+          <p class="brand-subtitle" id="dataRangeSubtitle">Memuat data historis &amp; hasil evaluasi...</p>
+        </div>
+      </div>
+
+      <nav class="nav-tabs" aria-label="Menu Utama">
+        <button class="nav-tab active" data-tab="overview">1. Dashboard Utama</button>
+        <button class="nav-tab" data-tab="forecast">2. Prediksi Tanggal</button>
+        <button class="nav-tab" data-tab="evaluation">3. Evaluasi Model</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+
+    <!-- Status Loading / Error -->
+    <div id="loadingBanner" class="status-banner">
+      Sedang memuat data dari <code>data/btc_daily.csv</code>, <code>data/test_2025.csv</code>, dan <code>data/forecast.csv</code>...
+    </div>
+
+    <!-- ================================================================ -->
+    <!-- MENU 1: DASHBOARD UTAMA (OVERVIEW)                               -->
+    <!-- ================================================================ -->
+    <section id="tab-overview" class="tab-panel active">
+
+      <!-- F1: 4 Kartu KPI Ringkasan -->
+      <div class="kpi-grid">
+        <article class="kpi-card accent-teal">
+          <div class="kpi-label">Harga Penutupan Terbaru</div>
+          <div class="kpi-value" id="kpiLatestPrice">-</div>
+          <div class="kpi-sub" id="kpiLatestMeta">-</div>
+        </article>
+
+        <article class="kpi-card accent-blue">
+          <div class="kpi-label">Error Uji Nov–Des 2025 (MAPE)</div>
+          <div class="kpi-value" id="kpiTestMape">-</div>
+          <div class="kpi-sub" id="kpiTestMaeRmse">-</div>
+        </article>
+
+        <article class="kpi-card accent-slate">
+          <div class="kpi-label">Kesesuaian Tren Uji (R²)</div>
+          <div class="kpi-value" id="kpiTestR2">-</div>
+          <div class="kpi-sub" id="kpiTestCov">-</div>
+        </article>
+
+        <article class="kpi-card accent-amber">
+          <div class="kpi-label">F1-Score Arah (Naik/Turun)</div>
+          <div class="kpi-value" id="kpiTestF1">-</div>
+          <div class="kpi-sub" id="kpiTestPrecRec">-</div>
+        </article>
+      </div>
+
+      <!-- F2: Grafik Utama Tren Historis vs Prediksi -->
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Tren Harga Bitcoin Historis vs Prediksi Harian</h2>
+            <p class="card-desc">Data Latih: Jan–Okt 2025 • Data Uji: Nov–Des 2025 • Validasi &amp; Proyeksi Lanjutan</p>
+          </div>
+          <div class="btn-group" id="overviewRangeGroup">
+            <button class="chip-btn active" data-range="2025_2026">2025–Terbaru</button>
+            <button class="chip-btn" data-range="test_2025">Uji Nov–Des 2025</button>
+            <button class="chip-btn" data-range="with_1y">Dengan Proyeksi 1 Thn</button>
+            <button class="chip-btn" data-range="all_hist">Semua (2016–Terbaru)</button>
+          </div>
+        </div>
+        <div class="chart-box chart-tall">
+          <canvas id="overviewTrendChart"></canvas>
+        </div>
+      </div>
+
+      <!-- F3: Ringkasan Bawah (Rata-Rata Bulanan 2025 & Komposisi Ketepatan) -->
+      <div class="grid-2col">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3 class="card-title">Rata-Rata Harga Bulanan Tahun 2025</h3>
+              <p class="card-desc">Perbandingan periode latih (Jan–Okt) dan periode uji (Nov–Des)</p>
+            </div>
+          </div>
+          <div class="chart-box chart-mid">
+            <canvas id="overviewMonthlyChart"></canvas>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3 class="card-title">Ringkasan Ketepatan Uji (Nov–Des 2025)</h3>
+              <p class="card-desc">Sebaran 61 hari pengujian berdasarkan batas error APE</p>
+            </div>
+          </div>
+          <div class="donut-layout">
+            <div class="donut-canvas-wrap">
+              <canvas id="overviewAccuracyDonut"></canvas>
+            </div>
+            <div class="donut-stats" id="overviewAccuracyStats"></div>
+          </div>
+        </div>
+      </div>
+
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- MENU 2: PREDIKSI TANGGAL (INTERACTIVE FORECAST)                  -->
+    <!-- ================================================================ -->
+    <section id="tab-forecast" class="tab-panel">
+
+      <!-- Panel Kontrol Pemilihan Tanggal & Rentang -->
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Pencarian Prediksi per Tanggal &amp; Rentang Masa Depan</h2>
+            <p class="card-desc" id="forecastLimitInfo">Pilih tanggal mana saja mulai historis hingga 5 tahun ke depan.</p>
+          </div>
+        </div>
+
+        <div class="forecast-controls">
+          <div class="control-block">
+            <label for="forecastDateInput">Pilih Tanggal Spesifik:</label>
+            <div class="input-row">
+              <button type="button" class="btn-step" id="btnPrevDay">◀ H-1</button>
+              <input type="date" id="forecastDateInput" />
+              <button type="button" class="btn-step" id="btnNextDay">H+1 ▶</button>
+              <button type="button" class="btn-primary" id="btnCheckDate">Cek Prediksi</button>
+            </div>
+          </div>
+
+          <div class="control-block">
+            <label for="horizonSelect">Rentang Grafik Masa Depan:</label>
+            <div class="input-row">
+              <select id="horizonSelect">
+                <option value="7">7 Hari ke Depan</option>
+                <option value="30" selected>30 Hari ke Depan</option>
+                <option value="90">90 Hari ke Depan</option>
+                <option value="365">1 Tahun ke Depan</option>
+                <option value="1095">3 Tahun ke Depan</option>
+                <option value="1826">5 Tahun ke Depan</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="control-block">
+            <label>Contoh Cepat:</label>
+            <div class="quick-chips">
+              <button type="button" class="chip-btn" data-quick="2025-11-15">15 Nov 2025 (Uji)</button>
+              <button type="button" class="chip-btn" data-quick="2026-01-25">25 Jan 2026</button>
+              <button type="button" class="chip-btn" data-quick="tomorrow">Besok (t+1)</button>
+              <button type="button" class="chip-btn" data-quick="+365">+1 Tahun</button>
+              <button type="button" class="chip-btn" data-quick="+1825">+5 Tahun</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Hasil Cerdas Berbasis Tanggal -->
+      <div class="card" id="dateResultCard">
+        <div class="card-head">
+          <div>
+            <h3 class="card-title" id="resHeaderTitle">Hasil Pemeriksaan Tanggal</h3>
+            <p class="card-desc" id="resHeaderDesc">-</p>
+          </div>
+          <span class="status-badge neutral" id="resStatusBadge">-</span>
+        </div>
+
+        <!-- Kotak Perbandingan / Proyeksi -->
+        <div class="result-cards-grid" id="resMetricsGrid"></div>
+
+        <!-- Grafik Konteks Sekitar Tanggal Terpilih / Rentang Proyeksi -->
+        <div class="chart-box chart-tall" style="margin-top: 14px;">
+          <canvas id="interactiveForecastChart"></canvas>
+        </div>
+      </div>
+
+      <!-- Ringkasan Proyeksi Milestone Jangka Panjang -->
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3 class="card-title">Ringkasan Proyeksi Masa Depan (1 Hari hingga 5 Tahun)</h3>
+            <p class="card-desc">Nilai estimasi beserta rentang ketidakpastian (Interval Prediksi 90%)</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Horizon</th>
+                <th>Tanggal Target</th>
+                <th>Proyeksi Harga ($)</th>
+                <th>Perubahan vs Terakhir</th>
+                <th>Batas Bawah 90% ($)</th>
+                <th>Batas Atas 90% ($)</th>
+              </tr>
+            </thead>
+            <tbody id="milestoneTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- MENU 3: EVALUASI MODEL                                           -->
+    <!-- ================================================================ -->
+    <section id="tab-evaluation" class="tab-panel">
+
+      <!-- Tabel Perbandingan Regresi & Klasifikasi -->
+      <div class="grid-2col">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Metrik Error Harga (Regresi) — Nov–Des 2025</h2>
+              <p class="card-desc">Perbandingan Walk-Forward, Static (Train Jan–Okt), dan Naive Baseline</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Metode</th>
+                  <th>MAE ($)</th>
+                  <th>RMSE ($)</th>
+                  <th>MAPE (%)</th>
+                  <th>R² Score</th>
+                  <th>Interval 90%</th>
+                </tr>
+              </thead>
+              <tbody id="evalRegTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Metrik Klasifikasi Arah (Naik vs Turun)</h2>
+              <p class="card-desc">Evaluasi ketepatan arah pergerakan harga harian pada 61 hari uji</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Kategori / Kelas</th>
+                  <th>Accuracy</th>
+                  <th>Precision</th>
+                  <th>Recall</th>
+                  <th>F1-Score</th>
+                </tr>
+              </thead>
+              <tbody id="evalClsTableBody"></tbody>
+            </table>
+          </div>
+          <div class="cm-grid" id="confusionMatrixGrid"></div>
+        </div>
+      </div>
+
+      <!-- Grafik Variansi Error Harian -->
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3 class="card-title">Variansi Error Harian (%) Sepanjang Periode Uji Nov–Des 2025</h3>
+            <p class="card-desc">Teal: Akurat (≤1.5%) • Kuning: Cukup Dekat (1.5–3%) • Merah: Meleset (&gt;3%)</p>
+          </div>
+        </div>
+        <div class="chart-box chart-mid">
+          <canvas id="evalErrorBarChart"></canvas>
+        </div>
+      </div>
+
+      <!-- Tabel Hasil Uji Nov-Des 2025 + Unduh CSV -->
+      <div class="card">
+        <div class="card-head wrap-head">
+          <div>
+            <h3 class="card-title">Tabel Lengkap Hasil Uji Harian (November – Desember 2025)</h3>
+            <p class="card-desc">Filter berdasarkan status ketepatan atau cari tanggal tertentu</p>
+          </div>
+
+          <div class="eval-toolbar">
+            <input type="text" id="evalSearchInput" class="search-input" placeholder="Cari tanggal (mis. 2025-11)..." />
+            <div class="btn-group" id="evalFilterGroup">
+              <button class="chip-btn active" data-flt="all">Semua</button>
+              <button class="chip-btn" data-flt="Akurat">Akurat</button>
+              <button class="chip-btn" data-flt="Cukup Dekat">Cukup Dekat</button>
+              <button class="chip-btn" data-flt="Meleset">Meleset</button>
+            </div>
+            <a class="btn-outline-dark" href="data/test_2025.csv" download="test_2025.csv">Unduh test_2025.csv</a>
+            <a class="btn-outline-dark" href="data/forecast.csv" download="forecast.csv">Unduh forecast.csv</a>
+            <a class="btn-outline-dark" href="data/btc_daily.csv" download="btc_daily.csv">Unduh btc_daily.csv</a>
+          </div>
+        </div>
+
+        <div class="table-wrap table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Tanggal</th>
+                <th>Close H-1 ($)</th>
+                <th>Aktual ($)</th>
+                <th>Prediksi ($)</th>
+                <th>Selisih ($)</th>
+                <th>APE (%)</th>
+                <th>Interval 90% ($)</th>
+                <th>Arah</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="evalDetailTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+    </section>
+
+  </main>
+
+  <footer class="footer">
+    <span>Forecasting Harga Harian Bitcoin • Sumber Data: Kaggle (mczielinski/bitcoin-historical-data)</span>
+  </footer>
+
+  <script src="js/app.js"></script>
+</body>
+</html>

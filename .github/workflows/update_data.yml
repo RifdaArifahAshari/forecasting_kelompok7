@@ -1,0 +1,47 @@
+name: Update Bitcoin Data & Forecast
+
+on:
+  schedule:
+    # Berjalan otomatis setiap hari pukul 01:00 UTC (08:00 WIB)
+    - cron: "0 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-data:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pandas numpy scikit-learn xgboost kagglehub
+
+      - name: Generate updated CSV datasets
+        env:
+          FORCE_KAGGLE_DOWNLOAD: "1"
+        run: |
+          python .github/scripts/update_data.py
+
+      - name: Commit & push updated CSV files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/btc_daily.csv data/test_2025.csv data/forecast.csv
+          if git diff --staged --quiet; then
+            echo "Tidak ada pembaruan data baru."
+          else
+            git commit -m "chore: auto-update bitcoin daily & forecast data"
+            git push
+          fi
