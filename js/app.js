@@ -1,5 +1,5 @@
 /* ==========================================================================
-   BITCOIN DAILY FORECASTING DASHBOARD — STATIC CLIENT-SIDE APP (GITHUB PAGES)
+   BITCOIN FORECASTING DASHBOARD — STATIC CLIENT-SIDE APP (GITHUB PAGES)
    Membaca data/btc_daily.csv, data/test_2025.csv, data/forecast.csv via fetch()
    ========================================================================== */
 
@@ -15,11 +15,17 @@ const state = {
   minHistDate: null,
   maxForecastDate: null,
   selectedDate: "2026-01-25",
-  overviewRange: "2025_2026",
+  overviewRange: "90", // default 90D seperti desain
   evalFilter: "all",
   evalSearch: "",
   charts: {},
 };
+
+const BULAN_PENDEK = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
+const BULAN_PANJANG = [
+  "Januari", "Februari", "Maret", "April", "Mei", "Juni",
+  "Juli", "Agustus", "September", "Oktober", "November", "Desember",
+];
 
 // ---------------- Utilitas Format & CSV Parser ----------------
 function parseCSV(text) {
@@ -66,6 +72,24 @@ function fmtPct(v, signed = false) {
   return `${sign}${Number(v).toFixed(2)}%`;
 }
 
+function fmtDateShort(isoDate) {
+  if (!isoDate || isoDate.length < 10) return isoDate || "-";
+  const [y, m, d] = isoDate.split("-");
+  return `${Number(d)} ${BULAN_PENDEK[Number(m) - 1]} ${y}`;
+}
+
+function fmtDateLong(isoDate) {
+  if (!isoDate || isoDate.length < 10) return isoDate || "-";
+  const [y, m, d] = isoDate.split("-");
+  return `${Number(d)} ${BULAN_PANJANG[Number(m) - 1]} ${y}`;
+}
+
+function fmtChartLabel(isoDate) {
+  if (!isoDate || isoDate.length < 10) return isoDate || "";
+  const [y, m, d] = isoDate.split("-");
+  return `${Number(d)} ${BULAN_PENDEK[Number(m) - 1]} ${y}`;
+}
+
 function addDays(isoDate, delta) {
   const d = new Date(isoDate + "T00:00:00Z");
   d.setUTCDate(d.getUTCDate() + delta);
@@ -77,6 +101,59 @@ function getVerdict(ape) {
   if (ape <= 3.0) return { label: "Cukup Dekat", cls: "warn" };
   return { label: "Meleset", cls: "bad" };
 }
+
+// ---------------- Plugin Chart.js: Garis Vertikal "Data terakhir" ----------------
+const lastDataLinePlugin = {
+  id: "lastDataLine",
+  afterDatasetsDraw(chart, args, pluginOptions) {
+    const idx = pluginOptions ? pluginOptions.index : null;
+    if (idx === null || idx === undefined || idx < 0) return;
+
+    const { ctx, chartArea, scales } = chart;
+    if (!chartArea || !scales || !scales.x) return;
+
+    const xPos = scales.x.getPixelForValue(idx);
+    const { top, bottom } = chartArea;
+
+    ctx.save();
+    // Garis vertikal putus-putus
+    ctx.beginPath();
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = "#1E293B";
+    ctx.lineWidth = 1.5;
+    ctx.moveTo(xPos, top);
+    ctx.lineTo(xPos, bottom);
+    ctx.stroke();
+
+    // Label pill "Data terakhir"
+    const label = "Data terakhir";
+    ctx.setLineDash([]);
+    ctx.font = "600 11px Inter, Segoe UI, sans-serif";
+    const textW = ctx.measureText(label).width;
+    const padX = 9;
+    const boxW = textW + padX * 2;
+    const boxH = 22;
+    let boxX = xPos - boxW / 2;
+    if (boxX < chartArea.left) boxX = chartArea.left;
+    if (boxX + boxW > chartArea.right) boxX = chartArea.right - boxW;
+    const boxY = Math.max(2, top - boxH - 4);
+
+    ctx.fillStyle = "#E2E8F0";
+    ctx.beginPath();
+    if (ctx.roundRect) {
+      ctx.roundRect(boxX, boxY, boxW, boxH, 6);
+    } else {
+      ctx.rect(boxX, boxY, boxW, boxH);
+    }
+    ctx.fill();
+
+    ctx.fillStyle = "#1E293B";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, boxX + boxW / 2, boxY + boxH / 2);
+    ctx.restore();
+  },
+};
 
 // ---------------- Perhitungan Metrik Evaluasi dari test_2025.csv ----------------
 function calcRegressionMetrics(yTrue, yPred, lowArr = null, highArr = null) {
@@ -187,7 +264,7 @@ async function initApp() {
     state.maxForecastDate = state.forecast[state.forecast.length - 1].date;
 
     document.getElementById("dataRangeSubtitle").textContent =
-      `Data Historis: ${state.minHistDate} s/d ${state.lastActualDate} (${state.daily.length.toLocaleString("id-ID")} hari) • Latih: Jan–Okt 2025 • Uji: Nov–Des 2025`;
+      `BTC/USD • Data hingga ${fmtDateLong(state.lastActualDate)}`;
 
     const dateInput = document.getElementById("forecastDateInput");
     dateInput.min = state.minHistDate;
@@ -228,7 +305,7 @@ function setupEvents() {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
 
-  // Menu 1: Pilihan rentang grafik overview
+  // Menu 1: Pilihan rentang grafik overview (7D / 30D / 90D / 1Y)
   document.querySelectorAll("#overviewRangeGroup .chip-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       document.querySelectorAll("#overviewRangeGroup .chip-btn").forEach((b) => b.classList.remove("active"));
@@ -302,243 +379,194 @@ function setupEvents() {
 
 // ---------------- MENU 1: DASHBOARD UTAMA ----------------
 function renderOverviewMenu() {
-  const prevDaily = state.daily[state.daily.length - 2];
-  const dayChgPct = prevDaily ? ((state.lastActualClose - prevDaily.close) / prevDaily.close) * 100 : 0;
+  const futureList = state.forecast.filter((r) => r.type === "future_projection");
+  const nextDay = futureList[0];
 
+  // KPI 1: Harga Terakhir
   document.getElementById("kpiLatestPrice").textContent = fmtUSD(state.lastActualClose, 2);
-  document.getElementById("kpiLatestMeta").textContent =
-    `Tanggal ${state.lastActualDate} (${fmtPct(dayChgPct, true)} vs H-1)`;
+  document.getElementById("kpiLatestMeta").textContent = fmtDateShort(state.lastActualDate);
 
+  // KPI 2 & 3: Prediksi t+1 & Perubahan Prediksi
+  if (nextDay) {
+    const diffUsd = nextDay.pred_close - state.lastActualClose;
+    const diffPct = (diffUsd / state.lastActualClose) * 100;
+
+    document.getElementById("kpiNextPrice").textContent = fmtUSD(nextDay.pred_close, 2);
+    document.getElementById("kpiNextDate").textContent = fmtDateShort(nextDay.date);
+    document.getElementById("kpiNextChangePct").textContent = fmtPct(diffPct, true);
+    document.getElementById("kpiNextChangeUsd").textContent = fmtSignedUSD(diffUsd);
+
+    const trendWrap = document.getElementById("kpiNextChangeWrap");
+    if (diffUsd < 0) {
+      trendWrap.style.color = "#E11D48";
+      const icon = trendWrap.querySelector(".trend-icon");
+      if (icon) {
+        icon.innerHTML = `<polyline points="23 18 13.5 8.5 8.5 13.5 1 6"/><polyline points="17 18 23 18 23 12"/>`;
+      }
+    } else {
+      trendWrap.style.color = "#007368";
+    }
+  }
+
+  // Metrik uji Nov-Des 2025 (Ensemble & Baseline)
   const yTrue = state.test2025.map((r) => r.actual_close);
-  const yPred = state.test2025.map((r) => r.pred_close);
+  const yWf = state.test2025.map((r) => r.pred_close);
+  const yBase = state.test2025.map((r) => r.base_close);
   const low90 = state.test2025.map((r) => r.low90);
   const high90 = state.test2025.map((r) => r.high90);
-  const reg = calcRegressionMetrics(yTrue, yPred, low90, high90);
+
+  const regWf = calcRegressionMetrics(yTrue, yWf, low90, high90);
+  const regBase = calcRegressionMetrics(yTrue, yBase);
   const cls = calcClassificationMetrics(state.test2025);
 
-  document.getElementById("kpiTestMape").textContent = fmtPct(reg.mape);
-  document.getElementById("kpiTestMaeRmse").textContent =
-    `MAE: ${fmtUSD(reg.mae)} • RMSE: ${fmtUSD(reg.rmse)}`;
+  // KPI 4: MAPE Uji & Baseline
+  document.getElementById("kpiTestMape").textContent = fmtPct(regWf.mape);
+  document.getElementById("kpiBaselineMape").textContent = `Baseline: ${fmtPct(regBase.mape)}`;
 
-  document.getElementById("kpiTestR2").textContent = reg.r2.toFixed(4);
-  document.getElementById("kpiTestCov").textContent =
-    `Cakupan Interval 90%: ${reg.cov90.toFixed(1)}%`;
+  // Ringkasan Proyeksi (Samping Kanan)
+  if (futureList[6]) {
+    document.getElementById("sumProj7d").textContent = fmtUSD(futureList[6].pred_close, 2);
+  }
+  if (futureList[29]) {
+    document.getElementById("sumProj30d").textContent = fmtUSD(futureList[29].pred_close, 2);
+  }
+  if (futureList[89]) {
+    document.getElementById("sumProj90d").textContent = fmtUSD(futureList[89].pred_close, 2);
+  }
+  if (nextDay) {
+    document.getElementById("sumInterval1d").textContent =
+      `${fmtUSD(nextDay.low90)} – ${fmtUSD(nextDay.high90)}`;
+  }
 
+  // Baris 3 Kiri: Evaluasi Model Ringkas
+  document.getElementById("miniMapeEnsemble").textContent = fmtPct(regWf.mape);
+  document.getElementById("miniMapeBaseline").textContent = fmtPct(regBase.mape);
+  document.getElementById("kpiTestR2").textContent = regWf.r2.toFixed(4);
   document.getElementById("kpiTestF1").textContent = fmtPct(cls.f1W);
-  document.getElementById("kpiTestPrecRec").textContent =
-    `Precision: ${cls.precW.toFixed(1)}% • Recall: ${cls.recW.toFixed(1)}%`;
+
+  // Baris 3 Kanan: Catatan Forecasting Dinamis
+  const noteEl = document.getElementById("forecastNoteText");
+  if (regWf.mape > regBase.mape) {
+    noteEl.textContent = "Model belum mengungguli baseline.";
+  } else {
+    noteEl.textContent = "Model mengungguli naive baseline.";
+  }
 
   renderOverviewTrendChart();
-  renderOverviewMonthlyChart();
-  renderOverviewAccuracyDonut();
 }
 
 function renderOverviewTrendChart() {
   const ctx = document.getElementById("overviewTrendChart");
   if (state.charts.overviewTrend) state.charts.overviewTrend.destroy();
 
-  let labels = [];
-  let actualData = [];
-  let predData = [];
-  let projData = [];
+  const histDays = Number(state.overviewRange) || 90;
+  // Proporsi proyeksi ke depan agar grafik seimbang dan mudah dibaca
+  const futDays = histDays <= 7 ? 7 : histDays <= 30 ? 14 : histDays <= 90 ? 30 : 90;
 
-  if (state.overviewRange === "test_2025") {
-    labels = state.test2025.map((r) => r.date);
-    actualData = state.test2025.map((r) => r.actual_close);
-    predData = state.test2025.map((r) => r.pred_close);
-  } else if (state.overviewRange === "2025_2026") {
-    const slice = state.daily.filter((r) => r.date >= "2025-01-01");
-    labels = slice.map((r) => r.date);
-    actualData = slice.map((r) => r.close);
-    predData = slice.map((r) => {
-      if (state.testMap.has(r.date)) return state.testMap.get(r.date).pred_close;
-      if (state.forecastMap.has(r.date)) return state.forecastMap.get(r.date).pred_close;
-      return null;
-    });
-  } else if (state.overviewRange === "with_1y") {
-    const slice = state.daily.filter((r) => r.date >= "2025-11-01");
-    const futSlice = state.forecast.filter((r) => r.type === "future_projection").slice(0, 365);
-    labels = [...slice.map((r) => r.date), ...futSlice.map((r) => r.date)];
-    actualData = [...slice.map((r) => r.close), ...futSlice.map(() => null)];
-    predData = [
-      ...slice.map((r) => {
-        if (state.testMap.has(r.date)) return state.testMap.get(r.date).pred_close;
-        if (state.forecastMap.has(r.date)) return state.forecastMap.get(r.date).pred_close;
-        return null;
-      }),
-      ...futSlice.map(() => null),
-    ];
-    projData = [...slice.map(() => null), ...futSlice.map((r) => r.pred_close)];
-  } else {
-    // Sampling tiap 3 hari untuk rentang 10 tahun agar render ringan di browser
-    const sampled = state.daily.filter((_, idx) => idx % 3 === 0 || idx === state.daily.length - 1);
-    labels = sampled.map((r) => r.date);
-    actualData = sampled.map((r) => r.close);
-  }
+  const histSlice = state.daily.slice(-histDays);
+  const futureList = state.forecast.filter((r) => r.type === "future_projection");
+  const futSlice = futureList.slice(0, futDays);
 
-  const datasets = [
-    {
-      label: "Harga Aktual (USD)",
-      data: actualData,
-      borderColor: "#0D9488",
-      backgroundColor: "rgba(13, 148, 136, 0.08)",
-      borderWidth: 2,
-      pointRadius: 0,
-      fill: state.overviewRange === "all_hist",
-      tension: 0.15,
-    },
-  ];
+  const rawDates = [...histSlice.map((r) => r.date), ...futSlice.map((r) => r.date)];
+  const labels = rawDates.map(fmtChartLabel);
+  const splitIndex = histSlice.length - 1;
 
-  if (predData.some((v) => v !== null)) {
-    datasets.push({
-      label: "Prediksi Walk-Forward (USD)",
-      data: predData,
-      borderColor: "#0F172A",
-      borderWidth: 1.7,
-      borderDash: [5, 4],
-      pointRadius: 0,
-      tension: 0.15,
-    });
-  }
+  const actualData = [...histSlice.map((r) => r.close), ...futSlice.map(() => null)];
+  const padNulls = Array(Math.max(histSlice.length - 1, 0)).fill(null);
 
-  if (projData.some((v) => v !== null)) {
-    datasets.push({
-      label: "Proyeksi 1 Tahun ke Depan (USD)",
-      data: projData,
-      borderColor: "#D97706",
-      borderWidth: 2,
-      borderDash: [6, 4],
-      pointRadius: 0,
-      tension: 0.15,
-    });
-  }
+  const predData = [...padNulls, state.lastActualClose, ...futSlice.map((r) => r.pred_close)];
+  const lowData = [...padNulls, state.lastActualClose, ...futSlice.map((r) => r.low90)];
+  const highData = [...padNulls, state.lastActualClose, ...futSlice.map((r) => r.high90)];
 
   state.charts.overviewTrend = new Chart(ctx, {
     type: "line",
-    data: { labels, datasets },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      interaction: { mode: "index", intersect: false },
-      plugins: {
-        legend: { position: "top", labels: { boxWidth: 14, font: { size: 11 } } },
-        tooltip: {
-          callbacks: {
-            label: (c) => `${c.dataset.label}: ${fmtUSD(c.parsed.y, 2)}`,
-          },
-        },
-      },
-      scales: {
-        x: { grid: { display: false }, ticks: { maxTicksLimit: 10, font: { size: 11 } } },
-        y: {
-          grid: { color: "#E2E8F0" },
-          ticks: {
-            font: { size: 11 },
-            callback: (val) => "$" + Number(val).toLocaleString("en-US"),
-          },
-        },
-      },
-    },
-  });
-}
-
-function renderOverviewMonthlyChart() {
-  const ctx = document.getElementById("overviewMonthlyChart");
-  if (state.charts.overviewMonthly) state.charts.overviewMonthly.destroy();
-
-  const monthNames = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
-  const groups = Array.from({ length: 12 }, () => []);
-  state.daily.forEach((r) => {
-    if (r.date.startsWith("2025-")) {
-      const m = Number(r.date.slice(5, 7)) - 1;
-      groups[m].push(r.close);
-    }
-  });
-  const avgs = groups.map((arr) => (arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0));
-  const colors = monthNames.map((_, idx) => (idx < 10 ? "#64748B" : "#0D9488"));
-
-  state.charts.overviewMonthly = new Chart(ctx, {
-    type: "bar",
     data: {
-      labels: monthNames,
+      labels,
       datasets: [
         {
-          label: "Rata-rata Close 2025",
-          data: avgs,
-          backgroundColor: colors,
-          borderRadius: 4,
+          label: "Batas Atas 90%",
+          data: highData,
+          borderColor: "transparent",
+          pointRadius: 0,
+          fill: false,
+          tension: 0.15,
+        },
+        {
+          label: "Interval 90%",
+          data: lowData,
+          borderColor: "transparent",
+          backgroundColor: "rgba(242, 153, 74, 0.22)",
+          pointRadius: 0,
+          fill: "-1",
+          tension: 0.15,
+        },
+        {
+          label: "Aktual",
+          data: actualData,
+          borderColor: "#00897B",
+          borderWidth: 2.3,
+          pointRadius: 0,
+          tension: 0.15,
+        },
+        {
+          label: "Prediksi",
+          data: predData,
+          borderColor: "#E67E22",
+          borderWidth: 2.5,
+          borderDash: [3, 5],
+          pointRadius: 0,
+          tension: 0.15,
         },
       ],
     },
     options: {
       responsive: true,
       maintainAspectRatio: false,
+      layout: {
+        padding: { top: 24 },
+      },
+      interaction: { mode: "index", intersect: false },
       plugins: {
-        legend: { display: false },
+        legend: { display: false }, // Menggunakan legend kustom di bawah grafik
+        lastDataLine: { index: splitIndex },
         tooltip: {
           callbacks: {
             label: (c) => {
-              const split = c.dataIndex < 10 ? "Data Latih" : "Data Uji";
-              return `${split} • Rata-rata: ${fmtUSD(c.parsed.y, 2)}`;
+              if (c.dataset.label === "Batas Atas 90%") return null;
+              if (c.dataset.label === "Interval 90%") {
+                const lo = lowData[c.dataIndex];
+                const hi = highData[c.dataIndex];
+                if (lo === null || hi === null) return null;
+                return `Interval 90%: ${fmtUSD(lo)} – ${fmtUSD(hi)}`;
+              }
+              return `${c.dataset.label}: ${fmtUSD(c.parsed.y, 2)}`;
             },
           },
         },
       },
       scales: {
-        x: { grid: { display: false } },
+        x: {
+          grid: { display: false },
+          ticks: { maxTicksLimit: 9, font: { size: 11 }, color: "#475569" },
+        },
         y: {
+          title: {
+            display: true,
+            text: "Harga (USD)",
+            color: "#334155",
+            font: { size: 12, weight: "600" },
+          },
           grid: { color: "#E2E8F0" },
-          ticks: { callback: (v) => "$" + Number(v).toLocaleString("en-US") },
+          ticks: {
+            font: { size: 11 },
+            color: "#475569",
+            callback: (val) => "$" + Number(val).toLocaleString("en-US"),
+          },
         },
       },
     },
+    plugins: [lastDataLinePlugin],
   });
-}
-
-function renderOverviewAccuracyDonut() {
-  const ctx = document.getElementById("overviewAccuracyDonut");
-  if (state.charts.overviewDonut) state.charts.overviewDonut.destroy();
-
-  const cOk = state.test2025.filter((r) => r.ape_pct <= 1.5).length;
-  const cWarn = state.test2025.filter((r) => r.ape_pct > 1.5 && r.ape_pct <= 3.0).length;
-  const cBad = state.test2025.filter((r) => r.ape_pct > 3.0).length;
-  const tot = state.test2025.length || 1;
-
-  state.charts.overviewDonut = new Chart(ctx, {
-    type: "doughnut",
-    data: {
-      labels: ["Akurat (≤1.5%)", "Cukup Dekat (1.5–3%)", "Meleset (>3%)"],
-      datasets: [
-        {
-          data: [cOk, cWarn, cBad],
-          backgroundColor: ["#0D9488", "#F59E0B", "#E11D48"],
-          borderWidth: 2,
-          borderColor: "#FFFFFF",
-        },
-      ],
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      cutout: "62%",
-      plugins: { legend: { display: false } },
-    },
-  });
-
-  document.getElementById("overviewAccuracyStats").innerHTML = `
-    <div class="donut-stat-row">
-      <span><i class="dot" style="background:#0D9488;"></i>Akurat (APE ≤ 1.5%)</span>
-      <strong>${cOk} hari (${((cOk / tot) * 100).toFixed(1)}%)</strong>
-    </div>
-    <div class="donut-stat-row">
-      <span><i class="dot" style="background:#F59E0B;"></i>Cukup Dekat (1.5–3%)</span>
-      <strong>${cWarn} hari (${((cWarn / tot) * 100).toFixed(1)}%)</strong>
-    </div>
-    <div class="donut-stat-row">
-      <span><i class="dot" style="background:#E11D48;"></i>Meleset (&gt; 3%)</span>
-      <strong>${cBad} hari (${((cBad / tot) * 100).toFixed(1)}%)</strong>
-    </div>
-  `;
 }
 
 // ---------------- MENU 2: PREDIKSI TANGGAL CERDAS ----------------
@@ -555,7 +583,7 @@ function renderInteractiveForecast() {
   const testRow = state.testMap.get(dateStr);
   const fcRow = state.forecastMap.get(dateStr);
 
-  // KASUS 1: Tanggal sudah berlalu & masuk periode uji Nov–Des 2025
+  // KASUS 1: Tanggal uji Nov–Des 2025
   if (testRow) {
     const v = getVerdict(testRow.ape_pct);
     titleEl.textContent = `Evaluasi Tanggal Uji: ${dateStr}`;
@@ -589,7 +617,7 @@ function renderInteractiveForecast() {
     return;
   }
 
-  // KASUS 2: Tanggal sudah berlalu di 2026 (ada fakta di btc_daily.csv DAN prediksi walk-forward di forecast.csv)
+  // KASUS 2: Tanggal historis 2026 dengan prediksi walk-forward
   if (dailyRow && fcRow) {
     const prevIdx = dailyRow._idx - 1;
     const prevClose = prevIdx >= 0 ? state.daily[prevIdx].close : fcRow.base_close;
@@ -630,7 +658,7 @@ function renderInteractiveForecast() {
     return;
   }
 
-  // KASUS 3: Tanggal historis sebelum Nov 2025 (periode historis / training)
+  // KASUS 3: Tanggal historis sebelum Nov 2025
   if (dailyRow) {
     const prevIdx = dailyRow._idx - 1;
     const prevClose = prevIdx >= 0 ? state.daily[prevIdx].close : dailyRow.open;
@@ -668,12 +696,11 @@ function renderInteractiveForecast() {
     return;
   }
 
-  // KASUS 4: Tanggal BELUM TERLEWAT (Masa Mendatang -> Proyeksi dari forecast.csv)
+  // KASUS 4: Tanggal masa mendatang (proyeksi)
   if (fcRow) {
     const diffFromLast = fcRow.pred_close - state.lastActualClose;
     const pctFromLast = (diffFromLast / state.lastActualClose) * 100;
 
-    // Hitung tren 30 hari terakhir sebelum tanggal observasi terakhir
     const prev30Idx = Math.max(0, state.daily.length - 31);
     const prev30Close = state.daily[prev30Idx].close;
     const trend30Pct = ((state.lastActualClose - prev30Close) / prev30Close) * 100;
@@ -737,10 +764,10 @@ function renderInteractiveChartPast(centerDate) {
     {
       label: "Harga Aktual (USD)",
       data: actuals,
-      borderColor: "#0D9488",
+      borderColor: "#00897B",
       borderWidth: 2.3,
       pointRadius: pointRadii,
-      pointBackgroundColor: "#D97706",
+      pointBackgroundColor: "#E67E22",
       tension: 0.15,
     },
   ];
@@ -787,9 +814,9 @@ function renderInteractiveChartFuture(targetDate, horizonDays) {
   const futSlice = futureList.slice(0, count);
 
   const labels = [...histTail.map((r) => r.date), ...futSlice.map((r) => r.date)];
+  const splitIndex = histTail.length - 1;
   const histSeries = [...histTail.map((r) => r.close), ...futSlice.map(() => null)];
 
-  // Sambungkan garis proyeksi dari harga penutupan terakhir
   const padNulls = Array(Math.max(histTail.length - 1, 0)).fill(null);
   const predSeries = [...padNulls, state.lastActualClose, ...futSlice.map((r) => r.pred_close)];
   const lowSeries = [...padNulls, state.lastActualClose, ...futSlice.map((r) => r.low90)];
@@ -803,7 +830,7 @@ function renderInteractiveChartFuture(targetDate, horizonDays) {
         {
           label: "Historis 60 Hari Terakhir",
           data: histSeries,
-          borderColor: "#0D9488",
+          borderColor: "#00897B",
           borderWidth: 2.2,
           pointRadius: 0,
           tension: 0.15,
@@ -811,17 +838,16 @@ function renderInteractiveChartFuture(targetDate, horizonDays) {
         {
           label: "Batas Atas Interval 90%",
           data: highSeries,
-          borderColor: "rgba(217, 119, 6, 0.25)",
-          borderWidth: 1,
+          borderColor: "transparent",
           pointRadius: 0,
           fill: false,
         },
         {
           label: "Proyeksi Masa Depan",
           data: predSeries,
-          borderColor: "#D97706",
-          borderWidth: 2.2,
-          borderDash: [5, 4],
+          borderColor: "#E67E22",
+          borderWidth: 2.4,
+          borderDash: [3, 5],
           pointRadius: labels.map((d) => (d === targetDate ? 6 : 0)),
           pointBackgroundColor: "#E11D48",
           tension: 0.15,
@@ -829,9 +855,8 @@ function renderInteractiveChartFuture(targetDate, horizonDays) {
         {
           label: "Batas Bawah Interval 90%",
           data: lowSeries,
-          borderColor: "rgba(217, 119, 6, 0.25)",
-          backgroundColor: "rgba(245, 158, 11, 0.14)",
-          borderWidth: 1,
+          borderColor: "transparent",
+          backgroundColor: "rgba(242, 153, 74, 0.22)",
           pointRadius: 0,
           fill: "-2",
         },
@@ -840,12 +865,14 @@ function renderInteractiveChartFuture(targetDate, horizonDays) {
     options: {
       responsive: true,
       maintainAspectRatio: false,
+      layout: { padding: { top: 24 } },
       interaction: { mode: "index", intersect: false },
       plugins: {
         legend: {
           position: "top",
           labels: { filter: (item) => !item.text.includes("Batas") },
         },
+        lastDataLine: { index: splitIndex },
         tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${fmtUSD(c.parsed.y, 2)}` } },
       },
       scales: {
@@ -853,6 +880,7 @@ function renderInteractiveChartFuture(targetDate, horizonDays) {
         y: { grid: { color: "#E2E8F0" }, ticks: { callback: (v) => "$" + Number(v).toLocaleString("en-US") } },
       },
     },
+    plugins: [lastDataLinePlugin],
   });
 }
 
@@ -978,7 +1006,7 @@ function renderEvalErrorChart() {
   const labels = state.test2025.map((r) => r.date);
   const errs = state.test2025.map((r) => ((r.pred_close - r.actual_close) / r.actual_close) * 100);
   const colors = state.test2025.map((r) =>
-    r.ape_pct <= 1.5 ? "#0D9488" : r.ape_pct <= 3.0 ? "#F59E0B" : "#E11D48"
+    r.ape_pct <= 1.5 ? "#00897B" : r.ape_pct <= 3.0 ? "#F59E0B" : "#E11D48"
   );
 
   state.charts.evalError = new Chart(ctx, {
