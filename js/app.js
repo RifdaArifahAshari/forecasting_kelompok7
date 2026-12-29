@@ -153,24 +153,27 @@ const verticalMarkerPlugin = {
   },
 };
 
+// Versi cache-buster agar browser & GitHub Pages selalu mengambil CSV/JSON terbaru
+const DATA_VERSION = "20261229v6";
+
 // ---------------- Inisialisasi & Muat Data ----------------
 async function initApp() {
   const banner = document.getElementById("loadingBanner");
   try {
     const [dailyText, testText, forecastText, summaryJson] = await Promise.all([
-      fetch("data/btc_daily.csv").then((r) => {
+      fetch(`data/btc_daily.csv?v=${DATA_VERSION}`, { cache: "no-store" }).then((r) => {
         if (!r.ok) throw new Error("Gagal memuat data/btc_daily.csv");
         return r.text();
       }),
-      fetch("data/test_results.csv").then((r) => {
+      fetch(`data/test_results.csv?v=${DATA_VERSION}`, { cache: "no-store" }).then((r) => {
         if (!r.ok) throw new Error("Gagal memuat data/test_results.csv");
         return r.text();
       }),
-      fetch("data/forecast.csv").then((r) => {
+      fetch(`data/forecast.csv?v=${DATA_VERSION}`, { cache: "no-store" }).then((r) => {
         if (!r.ok) throw new Error("Gagal memuat data/forecast.csv");
         return r.text();
       }),
-      fetch("data/model_summary.json").then((r) => {
+      fetch(`data/model_summary.json?v=${DATA_VERSION}`, { cache: "no-store" }).then((r) => {
         if (!r.ok) throw new Error("Gagal memuat data/model_summary.json");
         return r.json();
       }),
@@ -441,7 +444,9 @@ function renderOverviewTrendChart() {
   if (range === "split") {
     titleEl.textContent = "Pembagian Data Training & Testing (2020–2025)";
     const trainEnd = state.summary.split.train_end;
-    const sampled = state.daily.filter((_, idx) => idx % 2 === 0 || idx === state.daily.length - 1 || state.daily[idx].date === trainEnd);
+    const trainPart = state.daily.filter((r, idx) => r.date <= trainEnd && (idx % 3 === 0 || r.date === trainEnd));
+    const testPart = state.daily.filter((r) => r.date > trainEnd);
+    const sampled = [...trainPart, ...testPart];
     labels = sampled.map((r) => fmtDateShort(r.date));
     const splitIdx = sampled.findIndex((r) => r.date >= state.summary.split.test_start);
     markerOpt = { index: splitIdx, label: "Awal Testing" };
@@ -453,22 +458,22 @@ function renderOverviewTrendChart() {
         borderColor: "transparent",
         pointRadius: 0,
         fill: false,
-        tension: 0.12,
+        tension: 0.15,
       },
       {
         label: "Interval 90%",
         data: sampled.map((r) => (state.testMap.has(r.date) ? state.testMap.get(r.date).low90 : null)),
         borderColor: "transparent",
-        backgroundColor: "rgba(242, 153, 74, 0.22)",
+        backgroundColor: "rgba(242, 153, 74, 0.30)",
         pointRadius: 0,
         fill: "-1",
-        tension: 0.12,
+        tension: 0.15,
       },
       {
         label: "Data Training (Jan 2020 – Okt 2024)",
         data: sampled.map((r) => (r.date <= trainEnd ? r.close : null)),
         borderColor: "#64748B",
-        borderWidth: 2,
+        borderWidth: 1.9,
         pointRadius: 0,
         tension: 0.12,
       },
@@ -476,18 +481,18 @@ function renderOverviewTrendChart() {
         label: "Data Testing Aktual (Nov 2024 – Des 2025)",
         data: sampled.map((r) => (r.date >= trainEnd ? r.close : null)),
         borderColor: "#00897B",
-        borderWidth: 2.2,
+        borderWidth: 2.1,
         pointRadius: 0,
-        tension: 0.12,
+        tension: 0.15,
       },
       {
         label: `Prediksi ${state.summary.selected_model.label}`,
         data: sampled.map((r) => (state.testMap.has(r.date) ? state.testMap.get(r.date).pred_close : null)),
         borderColor: "#E67E22",
         borderWidth: 1.8,
-        borderDash: [4, 4],
+        borderDash: [4, 3],
         pointRadius: 0,
-        tension: 0.12,
+        tension: 0.15,
       },
     ];
     legendEl.innerHTML = `
@@ -553,7 +558,7 @@ function renderOverviewTrendChart() {
   } else {
     titleEl.textContent = "Harga Historis, Prediksi Rolling & Proyeksi";
     const histDays = Number(range) || 90;
-    const futDays = histDays <= 30 ? 14 : histDays <= 90 ? 30 : 90;
+    const futDays = histDays <= 30 ? 30 : histDays <= 90 ? 45 : 120;
     const histSlice = state.daily.slice(-histDays);
     const futSlice = state.forecast.slice(0, futDays);
 
@@ -579,11 +584,11 @@ function renderOverviewTrendChart() {
     const highData = [...histHigh, ...futSimHigh];
 
     datasets = [
-      { label: "Batas Atas 90%", data: highData, borderColor: "transparent", pointRadius: 0, fill: false, tension: 0.15 },
-      { label: "Interval 90%", data: lowData, borderColor: "transparent", backgroundColor: "rgba(242, 153, 74, 0.22)", pointRadius: 0, fill: "-1", tension: 0.15 },
-      { label: "Aktual", data: actualData, borderColor: "#00897B", borderWidth: 2.3, pointRadius: 0, tension: 0.15 },
-      { label: "Prediksi & Simulasi", data: predData, borderColor: "#E67E22", borderWidth: 2.2, borderDash: [3, 4], pointRadius: 0, tension: 0.15 },
-      { label: "Rata-rata Ekspektasi", data: meanLineData, borderColor: "rgba(15, 23, 42, 0.55)", borderWidth: 1.4, borderDash: [6, 4], pointRadius: 0, tension: 0.15 },
+      { label: "Batas Atas 90%", data: highData, borderColor: "transparent", pointRadius: 0, fill: false, tension: 0.12 },
+      { label: "Interval 90%", data: lowData, borderColor: "transparent", backgroundColor: "rgba(242, 153, 74, 0.28)", pointRadius: 0, fill: "-1", tension: 0.12 },
+      { label: "Aktual", data: actualData, borderColor: "#00897B", borderWidth: 2.3, pointRadius: 0, tension: 0.12 },
+      { label: "Prediksi & Simulasi", data: predData, borderColor: "#E67E22", borderWidth: 2.3, borderDash: [4, 3], pointRadius: 0, tension: 0.12 },
+      { label: "Rata-rata Ekspektasi", data: meanLineData, borderColor: "rgba(15, 23, 42, 0.50)", borderWidth: 1.4, borderDash: [6, 4], pointRadius: 0, tension: 0.12 },
     ];
     legendEl.innerHTML = `
       <span class="legend-item"><span class="legend-line solid-teal"></span> Aktual</span>
@@ -1060,14 +1065,18 @@ function renderEvalSplitChart() {
 
   if (view === "full") {
     const trainEnd = state.summary.split.train_end;
-    const sampled = state.daily.filter((_, idx) => idx % 2 === 0 || idx === state.daily.length - 1 || state.daily[idx].date === trainEnd);
+    const trainPart = state.daily.filter((r, idx) => r.date <= trainEnd && (idx % 3 === 0 || r.date === trainEnd));
+    const testPart = state.daily.filter((r) => r.date > trainEnd);
+    const sampled = [...trainPart, ...testPart];
     labels = sampled.map((r) => fmtDateShort(r.date));
     const splitIdx = sampled.findIndex((r) => r.date >= state.summary.split.test_start);
     markerOpt = { index: splitIdx, label: "Batas Split" };
     datasets = [
-      { label: "Training (Jan 2020 – Okt 2024)", data: sampled.map((r) => (r.date <= trainEnd ? r.close : null)), borderColor: "#64748B", borderWidth: 2, pointRadius: 0 },
-      { label: "Testing Aktual (Nov 2024 – Des 2025)", data: sampled.map((r) => (r.date >= trainEnd ? r.close : null)), borderColor: "#00897B", borderWidth: 2.2, pointRadius: 0 },
-      { label: `${state.summary.models.sarima.label} (Rolling)`, data: sampled.map((r) => (state.testMap.has(r.date) ? state.testMap.get(r.date).sarima_pred : null)), borderColor: "#E67E22", borderWidth: 1.7, borderDash: [4, 3], pointRadius: 0 },
+      { label: "Batas Atas 90%", data: sampled.map((r) => (state.testMap.has(r.date) ? state.testMap.get(r.date).high90 : null)), borderColor: "transparent", pointRadius: 0, fill: false, tension: 0.15 },
+      { label: "Interval 90%", data: sampled.map((r) => (state.testMap.has(r.date) ? state.testMap.get(r.date).low90 : null)), borderColor: "transparent", backgroundColor: "rgba(242, 153, 74, 0.30)", pointRadius: 0, fill: "-1", tension: 0.15 },
+      { label: "Training (Jan 2020 – Okt 2024)", data: sampled.map((r) => (r.date <= trainEnd ? r.close : null)), borderColor: "#64748B", borderWidth: 1.9, pointRadius: 0 },
+      { label: "Testing Aktual (Nov 2024 – Des 2025)", data: sampled.map((r) => (r.date >= trainEnd ? r.close : null)), borderColor: "#00897B", borderWidth: 2.1, pointRadius: 0 },
+      { label: `${state.summary.models.sarima.label} (Rolling)`, data: sampled.map((r) => (state.testMap.has(r.date) ? state.testMap.get(r.date).sarima_pred : null)), borderColor: "#E67E22", borderWidth: 1.8, borderDash: [4, 3], pointRadius: 0 },
     ];
   } else {
     const isStatic = view === "test_static";
