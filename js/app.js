@@ -560,27 +560,36 @@ function renderOverviewTrendChart() {
     labels = [...histSlice.map((r) => r.date), ...futSlice.map((r) => r.date)].map(fmtDateShort);
     markerOpt = { index: histSlice.length - 1, label: "Data terakhir" };
 
-    // Gabungkan prediksi rolling 1-step (mengikuti fluktuasi aktual pada periode uji)
-    // dengan proyeksi masa depan (2026+) beserta pita interval 90% yang mengikuti kurva prediksi
+    // Gabungkan prediksi rolling 1-step (periode uji) dengan simulasi stokastik SARIMA (2026+)
+    // beserta pita interval 90% yang mengikuti lekuk kurva prediksi. Garis tipis menampilkan mean ekspektasi.
     const actualData = [...histSlice.map((r) => r.close), ...futSlice.map(() => null)];
     const histPred = histSlice.map((r) => (state.testMap.has(r.date) ? state.testMap.get(r.date).pred_close : null));
     const histLow = histSlice.map((r) => (state.testMap.has(r.date) ? state.testMap.get(r.date).low90 : null));
     const histHigh = histSlice.map((r) => (state.testMap.has(r.date) ? state.testMap.get(r.date).high90 : null));
 
-    const predData = [...histPred, ...futSlice.map((r) => r.pred_close)];
-    const lowData = [...histLow, ...futSlice.map((r) => r.low90)];
-    const highData = [...histHigh, ...futSlice.map((r) => r.high90)];
+    const futSim = futSlice.map((r) => (r.sim_close !== undefined ? r.sim_close : r.pred_close));
+    const futSimLow = futSlice.map((r) => (r.sim_low90 !== undefined ? r.sim_low90 : r.low90));
+    const futSimHigh = futSlice.map((r) => (r.sim_high90 !== undefined ? r.sim_high90 : r.high90));
+
+    const padNulls = Array(Math.max(histSlice.length - 1, 0)).fill(null);
+    const meanLineData = [...padNulls, state.lastActualClose, ...futSlice.map((r) => r.pred_close)];
+
+    const predData = [...histPred, ...futSim];
+    const lowData = [...histLow, ...futSimLow];
+    const highData = [...histHigh, ...futSimHigh];
 
     datasets = [
       { label: "Batas Atas 90%", data: highData, borderColor: "transparent", pointRadius: 0, fill: false, tension: 0.15 },
       { label: "Interval 90%", data: lowData, borderColor: "transparent", backgroundColor: "rgba(242, 153, 74, 0.22)", pointRadius: 0, fill: "-1", tension: 0.15 },
       { label: "Aktual", data: actualData, borderColor: "#00897B", borderWidth: 2.3, pointRadius: 0, tension: 0.15 },
-      { label: "Prediksi", data: predData, borderColor: "#E67E22", borderWidth: 2.2, borderDash: [3, 4], pointRadius: 0, tension: 0.15 },
+      { label: "Prediksi & Simulasi", data: predData, borderColor: "#E67E22", borderWidth: 2.2, borderDash: [3, 4], pointRadius: 0, tension: 0.15 },
+      { label: "Rata-rata Ekspektasi", data: meanLineData, borderColor: "rgba(15, 23, 42, 0.55)", borderWidth: 1.4, borderDash: [6, 4], pointRadius: 0, tension: 0.15 },
     ];
     legendEl.innerHTML = `
       <span class="legend-item"><span class="legend-line solid-teal"></span> Aktual</span>
-      <span class="legend-item"><span class="legend-line dotted-orange"></span> Prediksi (${state.summary.selected_model.label})</span>
+      <span class="legend-item"><span class="legend-line dotted-orange"></span> Rolling &amp; Simulasi (${state.summary.selected_model.label})</span>
       <span class="legend-item"><span class="legend-box orange-band"></span> Interval 90%</span>
+      <span class="legend-item"><span class="legend-line dashed-navy"></span> Ekspektasi Mean</span>
     `;
   }
 
@@ -867,10 +876,10 @@ function renderInteractiveChartFuture(targetDate, horizonDays) {
   const histSeries = [...histTail.map((r) => r.close), ...futSlice.map(() => null)];
   const padNulls = Array(Math.max(histTail.length - 1, 0)).fill(null);
 
-  const predSeries = [...padNulls, state.lastActualClose, ...futSlice.map((r) => r.pred_close)];
-  const arimaSeries = [...padNulls, state.lastActualClose, ...futSlice.map((r) => r.arima_pred)];
-  const lowSeries = [...padNulls, state.lastActualClose, ...futSlice.map((r) => r.low90)];
-  const highSeries = [...padNulls, state.lastActualClose, ...futSlice.map((r) => r.high90)];
+  const simSeries = [...padNulls, state.lastActualClose, ...futSlice.map((r) => (r.sim_close !== undefined ? r.sim_close : r.pred_close))];
+  const simLowSeries = [...padNulls, state.lastActualClose, ...futSlice.map((r) => (r.sim_low90 !== undefined ? r.sim_low90 : r.low90))];
+  const simHighSeries = [...padNulls, state.lastActualClose, ...futSlice.map((r) => (r.sim_high90 !== undefined ? r.sim_high90 : r.high90))];
+  const meanSeries = [...padNulls, state.lastActualClose, ...futSlice.map((r) => r.pred_close)];
 
   state.charts.interactive = new Chart(ctx, {
     type: "line",
@@ -878,27 +887,28 @@ function renderInteractiveChartFuture(targetDate, horizonDays) {
       labels,
       datasets: [
         { label: "Historis 60 Hari Terakhir", data: histSeries, borderColor: "#00897B", borderWidth: 2.2, pointRadius: 0, tension: 0.15 },
-        { label: "Batas Atas Interval 90%", data: highSeries, borderColor: "transparent", pointRadius: 0, fill: false },
+        { label: "Batas Atas Interval 90%", data: simHighSeries, borderColor: "transparent", pointRadius: 0, fill: false, tension: 0.15 },
+        { label: "Batas Bawah Interval 90%", data: simLowSeries, borderColor: "transparent", backgroundColor: "rgba(242, 153, 74, 0.22)", pointRadius: 0, fill: "-1", tension: 0.15 },
         {
-          label: `Proyeksi ${state.summary.selected_model.label}`,
-          data: predSeries,
+          label: `Simulasi Stokastik ${state.summary.selected_model.label}`,
+          data: simSeries,
           borderColor: "#E67E22",
-          borderWidth: 2.4,
+          borderWidth: 2.3,
           borderDash: [4, 4],
           pointRadius: labels.map((d) => (d === targetDate ? 6 : 0)),
           pointBackgroundColor: "#E11D48",
           tension: 0.15,
         },
         {
-          label: `Pembanding ${state.summary.models.arima.label}`,
-          data: arimaSeries,
-          borderColor: "#0F172A",
-          borderWidth: 1.5,
-          borderDash: [2, 4],
-          pointRadius: 0,
+          label: `Rata-rata Ekspektasi (${state.summary.selected_model.label})`,
+          data: meanSeries,
+          borderColor: "rgba(15, 23, 42, 0.65)",
+          borderWidth: 1.6,
+          borderDash: [6, 4],
+          pointRadius: labels.map((d) => (d === targetDate ? 5 : 0)),
+          pointBackgroundColor: "#0F172A",
           tension: 0.15,
         },
-        { label: "Batas Bawah Interval 90%", data: lowSeries, borderColor: "transparent", backgroundColor: "rgba(242, 153, 74, 0.20)", pointRadius: 0, fill: "-3" },
       ],
     },
     options: {
@@ -909,7 +919,20 @@ function renderInteractiveChartFuture(targetDate, horizonDays) {
       plugins: {
         legend: { position: "top", labels: { filter: (item) => !item.text.includes("Batas") } },
         verticalMarker: { index: splitIndex, label: "Data terakhir" },
-        tooltip: { callbacks: { label: (c) => (c.parsed.y === null ? null : `${c.dataset.label}: ${fmtUSD(c.parsed.y, 2)}`) } },
+        tooltip: {
+          callbacks: {
+            label: (c) => {
+              if (c.dataset.label === "Batas Atas Interval 90%") return null;
+              if (c.dataset.label === "Batas Bawah Interval 90%") {
+                const lo = simLowSeries[c.dataIndex];
+                const hi = simHighSeries[c.dataIndex];
+                if (lo === null || hi === null) return null;
+                return `Interval Simulasi 90%: ${fmtUSD(lo)} – ${fmtUSD(hi)}`;
+              }
+              return c.parsed.y === null ? null : `${c.dataset.label}: ${fmtUSD(c.parsed.y, 2)}`;
+            },
+          },
+        },
       },
       scales: {
         x: { grid: { display: false }, ticks: { maxTicksLimit: 10 } },

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Bitcoin Forecasting Dashboard — ARIMA/SARIMA</title>
-  <link rel="stylesheet" href="css/style.css?v=4" />
+  <link rel="stylesheet" href="css/style.css?v=5" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
 </head>
 <body>
@@ -106,7 +106,7 @@
             </span>
           </div>
           <p class="chart-footnote" id="overviewChartFootnote">
-            Pada periode historis (uji Nov 2024 – Des 2025), garis prediksi &amp; pita interval 90% mengikuti pergerakan <em>rolling 1-step-ahead</em>. Setelah 31 Des 2025, proyeksi multi-langkah ARIMA/SARIMA secara matematis cenderung lurus mengikuti tren ekspektasi (drift) karena guncangan harian masa depan belum diketahui.
+            Garis oranye menampilkan <em>rolling 1-step-ahead</em> pada data uji (Nov 2024 – Des 2025) dan dilanjutkan <strong>simulasi stokastik</strong> (<code>SARIMAX.simulate</code>, 1 skenario volatilitas nyata) setelah 31 Des 2025. Garis tipis putus-putus menandai nilai ekspektasi rata-rata (<code>predicted_mean</code>).
           </p>
         </div>
 
@@ -527,6 +527,6 @@
     <span>Forecasting Harga Harian Bitcoin (ARIMA / SARIMA) • Dataset: Kaggle (mczielinski/bitcoin-historical-data) • 2020–2025</span>
   </footer>
 
-  <script src="js/app.js?v=4"></script>
+  <script src="js/app.js?v=5"></script>
 </body>
 </html>

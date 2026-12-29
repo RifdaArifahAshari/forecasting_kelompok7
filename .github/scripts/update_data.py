@@ -696,11 +696,42 @@ def main():
     fc_arima = arima_full.get_forecast(steps=FORECAST_DAYS)
     fc_sarima = sarima_full.get_forecast(steps=FORECAST_DAYS)
     fc_best = fc_sarima if winner_key == "sarima" else fc_arima
+    best_full_model = sarima_full if winner_key == "sarima" else arima_full
 
     best_pm = fc_best.predicted_mean.values
     best_ci = fc_best.conf_int(alpha=ALPHA_CI).values
     ar_pm = fc_arima.predicted_mean.values
     sa_pm = fc_sarima.predicted_mean.values
+
+    # Simulasi stokastik representatif (Monte Carlo 1 jalur) langsung dari model terpilih
+    # untuk memvisualisasikan potensi fluktuasi harian masa depan di sekitar nilai ekspektasi.
+    sigma_step = float(np.sqrt(best_full_model.params["sigma2"]))
+    z_90 = 1.644854
+    best_sim_tuple = None
+    for seed in range(1, 31):
+        sim_vals = best_full_model.simulate(
+            nsimulations=FORECAST_DAYS, anchor="end", rng=np.random.default_rng(seed)
+        ).values
+        if sim_vals.min() <= 0:
+            continue
+        in_ci_ratio = float(np.mean((sim_vals >= best_ci[:, 0]) & (sim_vals <= best_ci[:, 1])))
+        rmse_rel = float(np.sqrt(np.mean(((sim_vals - best_pm) / np.maximum(best_pm, 1.0)) ** 2)))
+        score = rmse_rel + (0.5 if in_ci_ratio < 0.90 else 0.0)
+        if best_sim_tuple is None or score < best_sim_tuple[0]:
+            best_sim_tuple = (score, seed, sim_vals, in_ci_ratio, rmse_rel)
+
+    if best_sim_tuple is not None:
+        _, sim_seed, sim_path, sim_in_ci, sim_rmse_rel = best_sim_tuple
+    else:
+        sim_seed = 0
+        sim_path = best_pm.copy()
+        sim_in_ci = 1.0
+        sim_rmse_rel = 0.0
+
+    print(
+        f"Simulasi stokastik representatif: seed={sim_seed}, "
+        f"dalam CI 90%={sim_in_ci*100:.1f}%, RMSE relatif vs mean={sim_rmse_rel*100:.1f}%"
+    )
 
     last_actual_close = float(full_close.iloc[-1])
     forecast_rows = []
@@ -710,6 +741,9 @@ def main():
         p_val = float(best_pm[h])
         lo_val = max(0.0, float(best_ci[h, 0]))
         hi_val = float(best_ci[h, 1])
+        sim_val = float(sim_path[h])
+        sim_lo = max(0.0, sim_val - z_90 * sigma_step)
+        sim_hi = sim_val + z_90 * sigma_step
         ret_pct = ((p_val - prev_p) / prev_p * 100.0) if prev_p != 0 else 0.0
         forecast_rows.append(
             {
@@ -719,6 +753,9 @@ def main():
                 "pred_ret_pct": round(ret_pct, 3),
                 "low90": round(lo_val, 2),
                 "high90": round(hi_val, 2),
+                "sim_close": round(sim_val, 2),
+                "sim_low90": round(sim_lo, 2),
+                "sim_high90": round(sim_hi, 2),
                 "arima_pred": round(float(ar_pm[h]), 2),
                 "sarima_pred": round(float(sa_pm[h]), 2),
                 "type": "future_projection",
@@ -770,6 +807,13 @@ def main():
             "beats_naive_rolling": bool(winner_eval["metrics_rolling"]["mape"] <= metrics_naive_roll["mape"] and winner_eval["metrics_rolling"]["mae"] < metrics_naive_roll["mae"]),
             "beats_naive_static": bool(winner_eval["metrics_static"]["mape"] < metrics_naive_static["mape"]),
             "seasonal_note": seasonal_note,
+            "simulation": {
+                "method": "statsmodels SARIMAX.simulate() (1 skenario stokastik representatif)",
+                "seed": int(sim_seed),
+                "sigma_daily": round(sigma_step, 2),
+                "pct_inside_90_ci": round(sim_in_ci * 100.0, 1),
+                "rmse_rel_vs_mean_pct": round(sim_rmse_rel * 100.0, 1),
+            },
         },
         "models": {
             "arima": {

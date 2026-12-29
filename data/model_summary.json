@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-29 01:22 UTC",
+  "generated_at": "2026-12-29 01:51 UTC",
   "source": "Kaggle (mczielinski/bitcoin-historical-data)",
   "dataset": {
     "source": "Kaggle (mczielinski/bitcoin-historical-data)",
@@ -582,7 +582,14 @@
     "selection_criterion": "MAPE, RMSE, dan MAE terendah pada evaluasi out-of-sample (Rolling 1-Step) Nov 2024 – Des 2025",
     "beats_naive_rolling": true,
     "beats_naive_static": true,
-    "seasonal_note": "Koefisien MA musiman (-1.0000) mendekati -1 pada orde D=1, s=7, sehingga komponen musiman bekerja menyerupai drift mingguan adaptif yang menangkap tren kenaikan historis."
+    "seasonal_note": "Koefisien MA musiman (-1.0000) mendekati -1 pada orde D=1, s=7, sehingga komponen musiman bekerja menyerupai drift mingguan adaptif yang menangkap tren kenaikan historis.",
+    "simulation": {
+      "method": "statsmodels SARIMAX.simulate() (1 skenario stokastik representatif)",
+      "seed": 20,
+      "sigma_daily": 1492.82,
+      "pct_inside_90_ci": 99.1,
+      "rmse_rel_vs_mean_pct": 15.4
+    }
   },
   "models": {
     "arima": {
