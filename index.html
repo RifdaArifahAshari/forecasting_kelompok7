@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Bitcoin Forecasting Dashboard — ARIMA/SARIMA</title>
-  <link rel="stylesheet" href="css/style.css?v=6" />
+  <link rel="stylesheet" href="css/style.css?v=7" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
 </head>
 <body>
@@ -169,15 +169,17 @@
               </div>
             </div>
 
-            <div class="eval-mini-col">
+            <div class="eval-mini-pair">
               <div class="eval-mini-stat">
-                <div class="eval-mini-label">MAE</div>
-                <div class="eval-mini-value" id="kpiTestMae">-</div>
+                <div class="eval-mini-label">R²</div>
+                <div class="eval-mini-value" id="kpiTestR2">-</div>
               </div>
 
+              <div class="eval-mini-divider"></div>
+
               <div class="eval-mini-stat">
-                <div class="eval-mini-label">RMSE</div>
-                <div class="eval-mini-value" id="kpiTestRmse">-</div>
+                <div class="eval-mini-label">F1-Score</div>
+                <div class="eval-mini-value" id="kpiTestF1">-</div>
               </div>
             </div>
           </div>
@@ -527,6 +529,6 @@
     <span>Forecasting Harga Harian Bitcoin (ARIMA / SARIMA) • Dataset: Kaggle (mczielinski/bitcoin-historical-data) • 2020–2025</span>
   </footer>
 
-  <script src="js/app.js?v=6"></script>
+  <script src="js/app.js?v=7"></script>
 </body>
 </html>

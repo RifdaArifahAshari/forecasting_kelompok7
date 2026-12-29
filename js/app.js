@@ -409,8 +409,8 @@ function renderOverviewMenu() {
   document.getElementById("miniMapeSarima").textContent = fmtPct(mSarima.mape);
   document.getElementById("miniMapeArima").textContent = fmtPct(mArima.mape);
   document.getElementById("miniMapeBaseline").textContent = fmtPct(mNaive.mape);
-  document.getElementById("kpiTestMae").textContent = fmtUSD(mBest.mae);
-  document.getElementById("kpiTestRmse").textContent = fmtUSD(mBest.rmse);
+  document.getElementById("kpiTestR2").textContent = mBest.r2.toFixed(4);
+  document.getElementById("kpiTestF1").textContent = fmtPct(bestModel.direction_rolling.f1_weighted);
 
   // Baris 3 Kanan: Catatan Forecasting Dinamis
   document.getElementById("overviewPeriodText").textContent =

@@ -562,11 +562,16 @@ body {
   margin: 8px 0;
 }
 
-.eval-mini-col {
+.eval-mini-pair {
   display: flex;
-  flex-direction: column;
-  gap: 14px;
-  min-width: 115px;
+  align-items: center;
+  gap: 18px;
+}
+
+.eval-mini-divider {
+  width: 1px;
+  height: 44px;
+  background: #DCE5EE;
 }
 
 .chart-footnote {
