@@ -448,6 +448,23 @@ function renderOverviewTrendChart() {
 
     datasets = [
       {
+        label: "Batas Atas 90%",
+        data: sampled.map((r) => (state.testMap.has(r.date) ? state.testMap.get(r.date).high90 : null)),
+        borderColor: "transparent",
+        pointRadius: 0,
+        fill: false,
+        tension: 0.12,
+      },
+      {
+        label: "Interval 90%",
+        data: sampled.map((r) => (state.testMap.has(r.date) ? state.testMap.get(r.date).low90 : null)),
+        borderColor: "transparent",
+        backgroundColor: "rgba(242, 153, 74, 0.22)",
+        pointRadius: 0,
+        fill: "-1",
+        tension: 0.12,
+      },
+      {
         label: "Data Training (Jan 2020 – Okt 2024)",
         data: sampled.map((r) => (r.date <= trainEnd ? r.close : null)),
         borderColor: "#64748B",
@@ -476,12 +493,30 @@ function renderOverviewTrendChart() {
     legendEl.innerHTML = `
       <span class="legend-item"><span class="legend-line solid-slate"></span> Training (2020–Okt 2024)</span>
       <span class="legend-item"><span class="legend-line solid-teal"></span> Testing Aktual</span>
-      <span class="legend-item"><span class="legend-line dotted-orange"></span> Prediksi Model</span>
+      <span class="legend-item"><span class="legend-line dotted-orange"></span> Prediksi (${state.summary.selected_model.label})</span>
+      <span class="legend-item"><span class="legend-box orange-band"></span> Interval 90%</span>
     `;
   } else if (range === "test") {
     titleEl.textContent = "Aktual vs Prediksi SARIMA & ARIMA (Nov 2024 – Des 2025)";
     labels = state.testRows.map((r) => fmtDateShort(r.date));
     datasets = [
+      {
+        label: "Batas Atas 90%",
+        data: state.testRows.map((r) => r.high90),
+        borderColor: "transparent",
+        pointRadius: 0,
+        fill: false,
+        tension: 0.15,
+      },
+      {
+        label: "Interval 90%",
+        data: state.testRows.map((r) => r.low90),
+        borderColor: "transparent",
+        backgroundColor: "rgba(242, 153, 74, 0.24)",
+        pointRadius: 0,
+        fill: "-1",
+        tension: 0.15,
+      },
       {
         label: "Aktual (USD)",
         data: state.testRows.map((r) => r.actual_close),
@@ -503,7 +538,7 @@ function renderOverviewTrendChart() {
         label: state.summary.models.arima.label,
         data: state.testRows.map((r) => r.arima_pred),
         borderColor: "#0F172A",
-        borderWidth: 1.6,
+        borderWidth: 1.5,
         borderDash: [2, 3],
         pointRadius: 0,
         tension: 0.15,
@@ -512,10 +547,11 @@ function renderOverviewTrendChart() {
     legendEl.innerHTML = `
       <span class="legend-item"><span class="legend-line solid-teal"></span> Aktual</span>
       <span class="legend-item"><span class="legend-line dotted-orange"></span> ${state.summary.models.sarima.label}</span>
+      <span class="legend-item"><span class="legend-box orange-band"></span> Interval 90%</span>
       <span class="legend-item"><span class="legend-line dashed-navy"></span> ${state.summary.models.arima.label}</span>
     `;
   } else {
-    titleEl.textContent = "Harga Historis & Proyeksi";
+    titleEl.textContent = "Harga Historis, Prediksi Rolling & Proyeksi";
     const histDays = Number(range) || 90;
     const futDays = histDays <= 30 ? 14 : histDays <= 90 ? 30 : 90;
     const histSlice = state.daily.slice(-histDays);
@@ -524,17 +560,22 @@ function renderOverviewTrendChart() {
     labels = [...histSlice.map((r) => r.date), ...futSlice.map((r) => r.date)].map(fmtDateShort);
     markerOpt = { index: histSlice.length - 1, label: "Data terakhir" };
 
+    // Gabungkan prediksi rolling 1-step (mengikuti fluktuasi aktual pada periode uji)
+    // dengan proyeksi masa depan (2026+) beserta pita interval 90% yang mengikuti kurva prediksi
     const actualData = [...histSlice.map((r) => r.close), ...futSlice.map(() => null)];
-    const padNulls = Array(Math.max(histSlice.length - 1, 0)).fill(null);
-    const predData = [...padNulls, state.lastActualClose, ...futSlice.map((r) => r.pred_close)];
-    const lowData = [...padNulls, state.lastActualClose, ...futSlice.map((r) => r.low90)];
-    const highData = [...padNulls, state.lastActualClose, ...futSlice.map((r) => r.high90)];
+    const histPred = histSlice.map((r) => (state.testMap.has(r.date) ? state.testMap.get(r.date).pred_close : null));
+    const histLow = histSlice.map((r) => (state.testMap.has(r.date) ? state.testMap.get(r.date).low90 : null));
+    const histHigh = histSlice.map((r) => (state.testMap.has(r.date) ? state.testMap.get(r.date).high90 : null));
+
+    const predData = [...histPred, ...futSlice.map((r) => r.pred_close)];
+    const lowData = [...histLow, ...futSlice.map((r) => r.low90)];
+    const highData = [...histHigh, ...futSlice.map((r) => r.high90)];
 
     datasets = [
       { label: "Batas Atas 90%", data: highData, borderColor: "transparent", pointRadius: 0, fill: false, tension: 0.15 },
       { label: "Interval 90%", data: lowData, borderColor: "transparent", backgroundColor: "rgba(242, 153, 74, 0.22)", pointRadius: 0, fill: "-1", tension: 0.15 },
       { label: "Aktual", data: actualData, borderColor: "#00897B", borderWidth: 2.3, pointRadius: 0, tension: 0.15 },
-      { label: "Prediksi", data: predData, borderColor: "#E67E22", borderWidth: 2.4, borderDash: [3, 5], pointRadius: 0, tension: 0.15 },
+      { label: "Prediksi", data: predData, borderColor: "#E67E22", borderWidth: 2.2, borderDash: [3, 4], pointRadius: 0, tension: 0.15 },
     ];
     legendEl.innerHTML = `
       <span class="legend-item"><span class="legend-line solid-teal"></span> Aktual</span>
@@ -737,7 +778,28 @@ function renderInteractiveChartPast(centerDate) {
   ];
   const sarimaPts = slice.map((r) => (state.testMap.has(r.date) ? state.testMap.get(r.date).sarima_pred : null));
   const arimaPts = slice.map((r) => (state.testMap.has(r.date) ? state.testMap.get(r.date).arima_pred : null));
+  const lowPts = slice.map((r) => (state.testMap.has(r.date) ? state.testMap.get(r.date).low90 : null));
+  const highPts = slice.map((r) => (state.testMap.has(r.date) ? state.testMap.get(r.date).high90 : null));
   if (sarimaPts.some((v) => v !== null)) {
+    datasets.unshift(
+      {
+        label: "Batas Atas 90%",
+        data: highPts,
+        borderColor: "transparent",
+        pointRadius: 0,
+        fill: false,
+        tension: 0.15,
+      },
+      {
+        label: "Interval 90%",
+        data: lowPts,
+        borderColor: "transparent",
+        backgroundColor: "rgba(242, 153, 74, 0.22)",
+        pointRadius: 0,
+        fill: "-1",
+        tension: 0.15,
+      }
+    );
     datasets.push({
       label: state.summary.models.sarima.label,
       data: sarimaPts,
@@ -766,8 +828,22 @@ function renderInteractiveChartPast(centerDate) {
       maintainAspectRatio: false,
       interaction: { mode: "index", intersect: false },
       plugins: {
-        legend: { position: "top" },
-        tooltip: { callbacks: { label: (c) => (c.parsed.y === null ? null : `${c.dataset.label}: ${fmtUSD(c.parsed.y, 2)}`) } },
+        legend: { position: "top", labels: { filter: (item) => item.text !== "Batas Atas 90%" } },
+        tooltip: {
+          callbacks: {
+            label: (c) => {
+              if (c.dataset.label === "Batas Atas 90%") return null;
+              if (c.dataset.label === "Interval 90%") {
+                const lo = lowPts[c.dataIndex];
+                const hi = highPts[c.dataIndex];
+                if (lo === null || hi === null) return null;
+                return `Interval 90%: ${fmtUSD(lo)} – ${fmtUSD(hi)}`;
+              }
+              if (c.parsed.y === null) return null;
+              return `${c.dataset.label}: ${fmtUSD(c.parsed.y, 2)}`;
+            },
+          },
+        },
       },
       scales: {
         x: { grid: { display: false }, ticks: { maxTicksLimit: 10 } },
@@ -973,11 +1049,18 @@ function renderEvalSplitChart() {
   } else {
     const isStatic = view === "test_static";
     labels = state.testRows.map((r) => fmtDateShort(r.date));
-    datasets = [
-      { label: "Aktual (Nov 2024 – Des 2025)", data: state.testRows.map((r) => r.actual_close), borderColor: "#00897B", borderWidth: 2.3, pointRadius: 0 },
-      { label: state.summary.models.sarima.label, data: state.testRows.map((r) => (isStatic ? r.sarima_static : r.sarima_pred)), borderColor: "#E67E22", borderWidth: 2, borderDash: [5, 3], pointRadius: 0 },
-      { label: state.summary.models.arima.label, data: state.testRows.map((r) => (isStatic ? r.arima_static : r.arima_pred)), borderColor: "#0F172A", borderWidth: 1.7, borderDash: [2, 3], pointRadius: 0 },
-    ];
+    datasets = [];
+    if (!isStatic) {
+      datasets.push(
+        { label: "Batas Atas 90%", data: state.testRows.map((r) => r.high90), borderColor: "transparent", pointRadius: 0, fill: false, tension: 0.15 },
+        { label: "Interval 90%", data: state.testRows.map((r) => r.low90), borderColor: "transparent", backgroundColor: "rgba(242, 153, 74, 0.24)", pointRadius: 0, fill: "-1", tension: 0.15 }
+      );
+    }
+    datasets.push(
+      { label: "Aktual (Nov 2024 – Des 2025)", data: state.testRows.map((r) => r.actual_close), borderColor: "#00897B", borderWidth: 2.3, pointRadius: 0, tension: 0.15 },
+      { label: state.summary.models.sarima.label, data: state.testRows.map((r) => (isStatic ? r.sarima_static : r.sarima_pred)), borderColor: "#E67E22", borderWidth: 2, borderDash: [5, 3], pointRadius: 0, tension: 0.15 },
+      { label: state.summary.models.arima.label, data: state.testRows.map((r) => (isStatic ? r.arima_static : r.arima_pred)), borderColor: "#0F172A", borderWidth: 1.7, borderDash: [2, 3], pointRadius: 0, tension: 0.15 }
+    );
   }
 
   state.charts.evalSplit = new Chart(ctx, {
@@ -989,9 +1072,23 @@ function renderEvalSplitChart() {
       layout: { padding: { top: 24 } },
       interaction: { mode: "index", intersect: false },
       plugins: {
-        legend: { position: "top" },
+        legend: { position: "top", labels: { filter: (item) => item.text !== "Batas Atas 90%" } },
         verticalMarker: markerOpt,
-        tooltip: { callbacks: { label: (c) => (c.parsed.y === null ? null : `${c.dataset.label}: ${fmtUSD(c.parsed.y, 2)}`) } },
+        tooltip: {
+          callbacks: {
+            label: (c) => {
+              if (c.dataset.label === "Batas Atas 90%") return null;
+              if (c.dataset.label === "Interval 90%") {
+                const lo = datasets[1].data[c.dataIndex];
+                const hi = datasets[0].data[c.dataIndex];
+                if (lo === null || hi === null) return null;
+                return `Interval 90%: ${fmtUSD(lo)} – ${fmtUSD(hi)}`;
+              }
+              if (c.parsed.y === null) return null;
+              return `${c.dataset.label}: ${fmtUSD(c.parsed.y, 2)}`;
+            },
+          },
+        },
       },
       scales: {
         x: { grid: { display: false }, ticks: { maxTicksLimit: 10 } },

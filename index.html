@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Bitcoin Forecasting Dashboard — ARIMA/SARIMA</title>
-  <link rel="stylesheet" href="css/style.css?v=3" />
+  <link rel="stylesheet" href="css/style.css?v=4" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
 </head>
 <body>
@@ -40,8 +40,8 @@
     <!-- ================================================================ -->
     <section id="tab-overview" class="tab-panel active">
 
-      <!-- Baris 1: 4 Kartu KPI -->
-      <div class="kpi-grid">
+      <!-- Baris 1: 3 Kartu KPI (MAPE dipindahkan ke kartu Evaluasi Model di bawah) -->
+      <div class="kpi-grid kpi-grid-3">
         <article class="kpi-card">
           <div class="kpi-label">Harga Terakhir</div>
           <div class="kpi-value" id="kpiLatestPrice">-</div>
@@ -72,14 +72,6 @@
               <polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/>
             </svg>
             <span id="kpiNextChangeUsd">-</span>
-          </div>
-        </article>
-
-        <article class="kpi-card">
-          <div class="kpi-label">MAPE Uji (Model Terbaik)</div>
-          <div class="kpi-value" id="kpiTestMape">-</div>
-          <div class="kpi-sub">
-            <span id="kpiBaselineMape">-</span>
           </div>
         </article>
       </div>
@@ -113,6 +105,9 @@
               <span class="legend-box orange-band"></span> Interval 90%
             </span>
           </div>
+          <p class="chart-footnote" id="overviewChartFootnote">
+            Pada periode historis (uji Nov 2024 – Des 2025), garis prediksi &amp; pita interval 90% mengikuti pergerakan <em>rolling 1-step-ahead</em>. Setelah 31 Des 2025, proyeksi multi-langkah ARIMA/SARIMA secara matematis cenderung lurus mengikuti tren ekspektasi (drift) karena guncangan harian masa depan belum diketahui.
+          </p>
         </div>
 
         <div class="card summary-side-card">
@@ -156,7 +151,10 @@
           </div>
           <div class="eval-summary-layout">
             <div class="mape-box">
-              <div class="mape-box-title">Perbandingan MAPE (Rolling 1-Step)</div>
+              <div class="mape-box-title">MAPE Uji (Model Terbaik)</div>
+              <div class="mape-hero-value" id="kpiTestMape">-</div>
+              <div class="mape-hero-sub" id="kpiBaselineMape">-</div>
+              <div class="mape-box-divider"></div>
               <div class="mape-box-row">
                 <span id="miniSarimaName">SARIMA</span>
                 <strong id="miniMapeSarima">-</strong>
@@ -171,14 +169,16 @@
               </div>
             </div>
 
-            <div class="eval-mini-stat">
-              <div class="eval-mini-label">MAE</div>
-              <div class="eval-mini-value" id="kpiTestMae">-</div>
-            </div>
+            <div class="eval-mini-col">
+              <div class="eval-mini-stat">
+                <div class="eval-mini-label">MAE</div>
+                <div class="eval-mini-value" id="kpiTestMae">-</div>
+              </div>
 
-            <div class="eval-mini-stat">
-              <div class="eval-mini-label">RMSE</div>
-              <div class="eval-mini-value" id="kpiTestRmse">-</div>
+              <div class="eval-mini-stat">
+                <div class="eval-mini-label">RMSE</div>
+                <div class="eval-mini-value" id="kpiTestRmse">-</div>
+              </div>
             </div>
           </div>
         </div>
@@ -527,6 +527,6 @@
     <span>Forecasting Harga Harian Bitcoin (ARIMA / SARIMA) • Dataset: Kaggle (mczielinski/bitcoin-historical-data) • 2020–2025</span>
   </footer>
 
-  <script src="js/app.js?v=3"></script>
+  <script src="js/app.js?v=4"></script>
 </body>
 </html>
