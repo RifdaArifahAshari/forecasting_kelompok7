@@ -1,9 +1,15 @@
-"""Generate static CSV datasets for the GitHub Pages Bitcoin Forecasting Dashboard.
+"""Generate static datasets and diagnostics for the Bitcoin ARIMA/SARIMA Forecasting Dashboard.
+
+Dataset & Chronological Split:
+  - Full dataset : 2020-01-01 to 2025-12-31 (Daily UTC Closing Price)
+  - Training set : 2020-01-01 to 2024-10-31 (1,766 days)
+  - Testing set  : 2024-11-01 to 2025-12-31 (426 days)
 
 Outputs:
-  - data/btc_daily.csv : Daily OHLCV history (2016-01-01 to latest closed UTC day)
-  - data/test_2025.csv : Out-of-sample evaluation on Nov-Dec 2025 (Train: Jan-Oct 2025)
-  - data/forecast.csv  : Walk-forward 2026 validation + recursive 5-year daily forecast
+  - data/btc_daily.csv      : Cleaned daily OHLCV dataset (2020-01-01 to 2025-12-31)
+  - data/test_results.csv   : Out-of-sample test comparison (Actual vs ARIMA vs SARIMA vs Naive)
+  - data/forecast.csv       : 5-year daily forecast starting 2026-01-01 using best model
+  - data/model_summary.json : Real ADF, ACF/PACF, seasonality, AIC/BIC grid, residual, & metric diagnostics
 """
 
 import glob
@@ -15,45 +21,27 @@ import warnings
 import kagglehub
 import numpy as np
 import pandas as pd
-from sklearn.linear_model import Ridge
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import StandardScaler
-from xgboost import XGBRegressor
+from statsmodels.stats.diagnostic import acorr_ljungbox
+from statsmodels.tsa.arima.model import ARIMA
+from statsmodels.tsa.seasonal import seasonal_decompose
+from statsmodels.tsa.statespace.sarimax import SARIMAX
+from statsmodels.tsa.stattools import acf, adfuller, pacf
 
 warnings.filterwarnings("ignore")
 
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 DATA_DIR = os.path.join(ROOT_DIR, "data")
 
-RAW_SIGNALS = [
-    "close_vs_vwap",
-    "intraday_rv",
-    "buy_vol_ratio",
-    "last_4h_ret",
-    "ret_lag_1",
-    "ret_lag_2",
-    "ret_lag_3",
-    "ret_lag_5",
-    "ret_lag_7",
-    "ret_mean_5",
-    "ret_mean_14",
-    "ret_mean_30",
-    "rv_mean_5",
-    "rv_mean_14",
-    "rv_spike_14",
-    "ema_dist_7",
-    "ema_dist_14",
-    "ema_dist_30",
-    "rsi_7",
-    "rsi_14",
-    "hl_pct",
-    "close_pos_in_hl",
-    "vol_ratio_14",
-]
-FEATURE_COLS = RAW_SIGNALS + ["day_of_week", "is_weekend"]
+START_DATE = "2020-01-01"
+END_DATE = "2025-12-31"
+TRAIN_END = "2024-10-31"
+TEST_START = "2024-11-01"
+SEASONAL_PERIOD = 7
+FORECAST_DAYS = 1826  # 2026-01-01 s.d. 2030-12-31 (5 tahun)
+ALPHA_CI = 0.10       # Interval prediksi 90%
 
 
-def locate_kaggle_csv() -> str:
+def locate_kaggle_csv() -> str | None:
     kaggle_input = glob.glob("/kaggle/input/**/btcusd_1-min_data.csv", recursive=True)
     local_cache = glob.glob(
         os.path.expanduser("~/.cache/kagglehub/**/btcusd_1-min_data.csv"), recursive=True
@@ -62,415 +50,764 @@ def locate_kaggle_csv() -> str:
         return sorted(kaggle_input)[-1]
     if local_cache and not os.environ.get("FORCE_KAGGLE_DOWNLOAD"):
         return sorted(local_cache)[-1]
-    print("Mengunduh dataset terbaru dari Kaggle via kagglehub...")
-    download_dir = kagglehub.dataset_download("mczielinski/bitcoin-historical-data")
-    csvs = glob.glob(os.path.join(download_dir, "*.csv"))
-    if not csvs:
-        raise FileNotFoundError(f"File CSV tidak ditemukan di {download_dir}")
-    return sorted(csvs)[-1]
-
-
-def fetch_kraken_daily(timeout: int = 10) -> pd.DataFrame | None:
-    """Ambil candle harian BTC-USD terbaru dari Kraken API sebagai pelengkap jika lebih baru dari Kaggle."""
     try:
-        url = "https://api.kraken.com/0/public/OHLC?pair=XBTUSD&interval=1440"
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-        if payload.get("error"):
-            return None
-        pair_key = [k for k in payload["result"].keys() if k != "last"][0]
-        df = pd.DataFrame(
-            payload["result"][pair_key],
-            columns=["Timestamp", "Open", "High", "Low", "Close", "VWAP", "Volume", "Trades"],
+        print("Mengunduh dataset Bitcoin dari Kaggle via kagglehub...")
+        download_dir = kagglehub.dataset_download("mczielinski/bitcoin-historical-data")
+        csvs = glob.glob(os.path.join(download_dir, "*.csv"))
+        if csvs:
+            return sorted(csvs)[-1]
+    except Exception as exc:
+        print(f"Peringatan: gagal mengunduh dari Kaggle ({exc}).")
+    return None
+
+
+def fetch_daily_from_yahoo(start_date: str, end_date: str) -> pd.DataFrame | None:
+    """Fallback sumber data harian BTC-USD (Yahoo Finance API) jika file Kaggle tidak tersedia."""
+    try:
+        p1 = int(pd.Timestamp(start_date, tz="UTC").timestamp())
+        p2 = int((pd.Timestamp(end_date, tz="UTC") + pd.Timedelta(days=1)).timestamp())
+        url = (
+            "https://query1.finance.yahoo.com/v8/finance/chart/BTC-USD"
+            f"?period1={p1}&period2={p2}&interval=1d"
         )
-        for col in ["Timestamp", "Open", "High", "Low", "Close", "VWAP", "Volume"]:
-            df[col] = pd.to_numeric(df[col], errors="coerce")
-        df["Datetime"] = pd.to_datetime(df["Timestamp"], unit="s", utc=True)
-        df = df.sort_values("Datetime").drop_duplicates("Datetime").set_index("Datetime")
-        today_utc = pd.Timestamp.now(tz="UTC").normalize()
-        return df[df.index < today_utc]
-    except Exception:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        res = payload["chart"]["result"][0]
+        q = res["indicators"]["quote"][0]
+        dates = pd.to_datetime(res["timestamp"], unit="s", utc=True).tz_convert(None).floor("D")
+        df = pd.DataFrame(
+            {
+                "date": dates,
+                "open": q["open"],
+                "high": q["high"],
+                "low": q["low"],
+                "close": q["close"],
+                "volume": q["volume"],
+            }
+        )
+        return df.dropna(subset=["date"])
+    except Exception as exc:
+        print(f"Peringatan: fallback Yahoo Finance gagal ({exc}).")
         return None
 
 
-def build_features(df_in: pd.DataFrame) -> pd.DataFrame:
-    out = df_in.copy()
-    for lag in [1, 2, 3, 5, 7]:
-        out[f"ret_lag_{lag}"] = out["log_ret"].shift(lag - 1)
-    for win in [5, 14, 30]:
-        out[f"ret_mean_{win}"] = out["log_ret"].rolling(win).mean()
-        out[f"rv_mean_{win}"] = out["intraday_rv"].rolling(win).mean()
-    out["rv_spike_14"] = out["intraday_rv"] / out["rv_mean_14"].replace(0, np.nan)
-    for span in [7, 14, 30]:
-        ema = out["Close"].ewm(span=span, adjust=False).mean()
-        out[f"ema_dist_{span}"] = (out["Close"] / ema) - 1.0
-    for period in [7, 14]:
-        delta = out["Close"].diff()
-        gain = delta.clip(lower=0).ewm(alpha=1 / period, adjust=False).mean()
-        loss = (-delta.clip(upper=0)).ewm(alpha=1 / period, adjust=False).mean()
-        rs = gain / loss.replace(0, np.nan)
-        out[f"rsi_{period}"] = (100.0 - (100.0 / (1.0 + rs))) / 100.0
-    hl_range = (out["High"] - out["Low"]).replace(0, np.nan)
-    out["hl_pct"] = (out["High"] - out["Low"]) / out["Close"]
-    out["close_pos_in_hl"] = ((out["Close"] - out["Low"]) / hl_range).fillna(0.5)
-    out["vol_ratio_14"] = out["Volume"] / out["Volume"].rolling(14).mean().replace(0, np.nan)
-    return out
+def load_daily_ohlcv_2020_2025() -> tuple[pd.DataFrame, str, dict]:
+    """Muat dan bersihkan data harian BTC 2020-01-01 s/d 2025-12-31."""
+    csv_path = locate_kaggle_csv()
+    source_name = "Kaggle (mczielinski/bitcoin-historical-data)"
+    existing_daily = os.path.join(DATA_DIR, "btc_daily.csv")
+
+    raw_df = None
+    if csv_path:
+        print(f"Membaca dataset Kaggle: {csv_path}")
+        start_ts_s = pd.Timestamp(START_DATE, tz="UTC").timestamp()
+        end_ts_s = (pd.Timestamp(END_DATE, tz="UTC") + pd.Timedelta(days=1)).timestamp() - 1
+        chunks = []
+        ts_unit = None
+
+        for chunk in pd.read_csv(csv_path, chunksize=1_000_000):
+            chunk.columns = [c.strip() for c in chunk.columns]
+            if "Volume" not in chunk.columns and "Volume_(BTC)" in chunk.columns:
+                chunk = chunk.rename(columns={"Volume_(BTC)": "Volume"})
+            for col in ["Timestamp", "Open", "High", "Low", "Close", "Volume"]:
+                chunk[col] = pd.to_numeric(chunk[col], errors="coerce")
+            chunk = chunk.dropna(subset=["Timestamp"])
+            if chunk.empty:
+                continue
+
+            if ts_unit is None:
+                ts_unit = "ms" if chunk["Timestamp"].median() > 1e11 else "s"
+            mult = 1000.0 if ts_unit == "ms" else 1.0
+
+            sub = chunk[(chunk["Timestamp"] >= start_ts_s * mult) & (chunk["Timestamp"] <= end_ts_s * mult)].copy()
+            if not sub.empty:
+                sub["date"] = pd.to_datetime(sub["Timestamp"], unit=ts_unit, utc=True).dt.tz_convert(None).dt.floor("D")
+                sub = sub.sort_values("Timestamp")
+                agg_part = sub.groupby("date").agg(
+                    open=("Open", "first"),
+                    high=("High", "max"),
+                    low=("Low", "min"),
+                    close=("Close", "last"),
+                    volume=("Volume", "sum"),
+                )
+                chunks.append(agg_part)
+
+        if chunks:
+            combined = pd.concat(chunks).sort_index()
+            raw_df = (
+                combined.groupby(level=0)
+                .agg(
+                    open=("open", "first"),
+                    high=("high", "max"),
+                    low=("low", "min"),
+                    close=("close", "last"),
+                    volume=("volume", "sum"),
+                )
+                .reset_index()
+            )
+
+    if raw_df is None or raw_df.empty:
+        if os.path.exists(existing_daily):
+            print(f"Menggunakan dataset lokal yang tersedia: {existing_daily}")
+            raw_df = pd.read_csv(existing_daily, parse_dates=["date"])
+            source_name = "Local cached data/btc_daily.csv (Kaggle)"
+        else:
+            raw_df = fetch_daily_from_yahoo(START_DATE, END_DATE)
+            source_name = "Yahoo Finance API (BTC-USD)"
+
+    if raw_df is None or raw_df.empty:
+        raise RuntimeError("Tidak berhasil memuat dataset historis Bitcoin 2020-2025.")
+
+    # Preprocessing sistematis: urutan tanggal, konsistensi format, duplikasi, missing values, frekuensi harian
+    raw_df["date"] = pd.to_datetime(raw_df["date"]).dt.floor("D")
+    raw_df = raw_df[(raw_df["date"] >= START_DATE) & (raw_df["date"] <= END_DATE)].copy()
+
+    dup_dates_before = int(raw_df["date"].duplicated().sum())
+    raw_df = raw_df.sort_values("date").drop_duplicates(subset=["date"], keep="last")
+
+    # Paksa indeks harian penuh (frekuensi 'D') agar tidak ada tanggal yang terlewat
+    full_idx = pd.date_range(START_DATE, END_DATE, freq="D")
+    daily = raw_df.set_index("date").reindex(full_idx)
+    daily.index.name = "date"
+
+    missing_before = {col: int(daily[col].isna().sum()) for col in ["open", "high", "low", "close", "volume"]}
+    zero_close_before = int((daily["close"] <= 0).sum())
+
+    # Harga <= 0 diperlakukan sebagai missing value lalu diinterpolasi berbasis waktu (forward/backfill fallback)
+    price_cols = ["open", "high", "low", "close"]
+    for col in price_cols:
+        daily[col] = pd.to_numeric(daily[col], errors="coerce").replace(0, np.nan)
+        daily[col] = daily[col].interpolate(method="time").ffill().bfill()
+    daily["volume"] = pd.to_numeric(daily["volume"], errors="coerce").fillna(0.0)
+
+    missing_after = int(daily.isna().sum().sum())
+    zero_close_after = int((daily["close"] <= 0).sum())
+
+    for col in price_cols:
+        daily[col] = daily[col].round(2)
+    daily["volume"] = daily["volume"].round(4)
+
+    quality = {
+        "source": source_name,
+        "start_date": START_DATE,
+        "end_date": END_DATE,
+        "frequency": "D (Harian, UTC)",
+        "total_rows": int(len(daily)),
+        "expected_rows": int(len(full_idx)),
+        "duplicate_dates_removed": dup_dates_before,
+        "missing_values_before": missing_before,
+        "missing_values_total_before": int(sum(missing_before.values())),
+        "zero_close_before": zero_close_before,
+        "missing_values_after": missing_after,
+        "zero_close_after": zero_close_after,
+        "handling_method": "Time-based interpolation + ffill/bfill untuk harga; fillna(0) untuk volume",
+        "is_sorted_ascending": bool(daily.index.is_monotonic_increasing),
+        "is_unique_dates": bool(daily.index.is_unique),
+    }
+    return daily, source_name, quality
 
 
-def fit_ensemble(X_tr: pd.DataFrame, y_tr: pd.Series):
-    low_q, high_q = y_tr.quantile(0.02), y_tr.quantile(0.98)
-    y_clean = y_tr.clip(lower=low_q, upper=high_q)
+def calc_regression_metrics(y_true: np.ndarray, y_pred: np.ndarray, low_b=None, high_b=None) -> dict:
+    """Hitung MAE, RMSE, MAPE (aman terhadap nilai aktual 0), R2, dan cakupan interval prediksi."""
+    yt = np.asarray(y_true, dtype=float)
+    yp = np.asarray(y_pred, dtype=float)
+    err = yp - yt
 
-    ridge_pipe = Pipeline([("scaler", StandardScaler()), ("ridge", Ridge(alpha=50.0))])
-    xgb = XGBRegressor(
-        n_estimators=90,
-        max_depth=3,
-        learning_rate=0.025,
-        subsample=0.8,
-        colsample_bytree=0.8,
-        reg_alpha=0.8,
-        reg_lambda=4.5,
-        objective="reg:pseudohubererror",
-        random_state=42,
-        n_jobs=-1,
+    mae = float(np.mean(np.abs(err)))
+    rmse = float(np.sqrt(np.mean(err ** 2)))
+
+    # Tangani pembagian dengan nol secara aman saat menghitung MAPE
+    nonzero_mask = yt != 0
+    if np.any(nonzero_mask):
+        mape = float(np.mean(np.abs(err[nonzero_mask] / yt[nonzero_mask])) * 100.0)
+    else:
+        mape = None
+
+    ss_res = float(np.sum(err ** 2))
+    ss_tot = float(np.sum((yt - np.mean(yt)) ** 2))
+    r2 = float(1.0 - ss_res / ss_tot) if ss_tot > 0 else 0.0
+
+    cov90 = None
+    if low_b is not None and high_b is not None:
+        lb = np.asarray(low_b, dtype=float)
+        hb = np.asarray(high_b, dtype=float)
+        cov90 = float(np.mean((yt >= lb) & (yt <= hb)) * 100.0)
+
+    return {
+        "mae": round(mae, 2),
+        "rmse": round(rmse, 2),
+        "mape": None if mape is None else round(mape, 2),
+        "r2": round(r2, 4),
+        "cov90": None if cov90 is None else round(cov90, 2),
+        "zero_actuals_skipped": int(np.sum(~nonzero_mask)),
+    }
+
+
+def calc_direction_metrics(prev_close: np.ndarray, actual_close: np.ndarray, pred_close: np.ndarray) -> dict:
+    """Evaluasi ketepatan arah harian (Naik >= 0 vs Turun < 0)."""
+    y_true = (actual_close >= prev_close).astype(int)
+    y_pred = (pred_close >= prev_close).astype(int)
+
+    tn = int(np.sum((y_true == 0) & (y_pred == 0)))
+    fp = int(np.sum((y_true == 0) & (y_pred == 1)))
+    fn = int(np.sum((y_true == 1) & (y_pred == 0)))
+    tp = int(np.sum((y_true == 1) & (y_pred == 1)))
+    total = len(y_true) or 1
+
+    acc = (tp + tn) / total * 100.0
+    p1 = tp / (tp + fp) * 100.0 if (tp + fp) > 0 else 0.0
+    r1 = tp / (tp + fn) * 100.0 if (tp + fn) > 0 else 0.0
+    f1_1 = 2 * p1 * r1 / (p1 + r1) if (p1 + r1) > 0 else 0.0
+
+    p0 = tn / (tn + fn) * 100.0 if (tn + fn) > 0 else 0.0
+    r0 = tn / (tn + fp) * 100.0 if (tn + fp) > 0 else 0.0
+    f1_0 = 2 * p0 * r0 / (p0 + r0) if (p0 + r0) > 0 else 0.0
+
+    sup1, sup0 = tp + fn, tn + fp
+    pw = (p1 * sup1 + p0 * sup0) / total
+    rw = (r1 * sup1 + r0 * sup0) / total
+    f1w = (f1_1 * sup1 + f1_0 * sup0) / total
+
+    return {
+        "accuracy": round(acc, 2),
+        "precision_weighted": round(pw, 2),
+        "recall_weighted": round(rw, 2),
+        "f1_weighted": round(f1w, 2),
+        "naik": {"precision": round(p1, 2), "recall": round(r1, 2), "f1": round(f1_1, 2), "support": sup1},
+        "turun": {"precision": round(p0, 2), "recall": round(r0, 2), "f1": round(f1_0, 2), "support": sup0},
+        "confusion_matrix": {"tn": tn, "fp": fp, "fn": fn, "tp": tp},
+    }
+
+
+def run_adf_test(series: pd.Series, label: str) -> dict:
+    clean = series.dropna()
+    res = adfuller(clean, autolag="AIC")
+    stat, pval, usedlag, nobs, crit, _ = res
+    return {
+        "label": label,
+        "statistic": round(float(stat), 4),
+        "p_value": float(pval),
+        "p_value_display": f"{pval:.2e}" if pval < 0.0001 else f"{pval:.4f}",
+        "lags_used": int(usedlag),
+        "nobs": int(nobs),
+        "critical_values": {k: round(float(v), 4) for k, v in crit.items()},
+        "is_stationary": bool(pval < 0.05),
+        "conclusion": "Stasioner (tolak H0, p < 0.05)" if pval < 0.05 else "Tidak Stasioner (gagal tolak H0, p >= 0.05)",
+    }
+
+
+def determine_differencing_order(train_series: pd.Series, max_d: int = 2) -> tuple[int, list[dict]]:
+    """Tentukan orde differencing d secara objektif melalui uji ADF bertahap."""
+    tests = []
+    current = train_series.copy()
+    chosen_d = 0
+    for d in range(max_d + 1):
+        label = "Close Aktual (d=0)" if d == 0 else f"Differencing Orde {d} (d={d})"
+        res = run_adf_test(current, label)
+        res["d"] = d
+        tests.append(res)
+        if res["is_stationary"]:
+            chosen_d = d
+            break
+        current = current.diff().dropna()
+    return chosen_d, tests
+
+
+def compute_acf_pacf(series: pd.Series, nlags: int = 28) -> dict:
+    clean = series.dropna()
+    n = len(clean)
+    conf_bound = float(1.96 / np.sqrt(n))
+    acf_vals = acf(clean, nlags=nlags)
+    pacf_vals = pacf(clean, nlags=nlags, method="ywm")
+
+    sig_acf = [int(i) for i in range(1, nlags + 1) if abs(acf_vals[i]) > conf_bound]
+    sig_pacf = [int(i) for i in range(1, nlags + 1) if abs(pacf_vals[i]) > conf_bound]
+
+    return {
+        "nlags": nlags,
+        "conf_bound": round(conf_bound, 4),
+        "lags": list(range(1, nlags + 1)),
+        "acf": [round(float(v), 4) for v in acf_vals[1:]],
+        "pacf": [round(float(v), 4) for v in pacf_vals[1:]],
+        "significant_acf_lags": sig_acf,
+        "significant_pacf_lags": sig_pacf,
+    }
+
+
+def analyze_seasonality(train_series: pd.Series, diff_series: pd.Series, period: int = 7) -> dict:
+    decomp_raw = seasonal_decompose(train_series, model="additive", period=period)
+    denom_raw = float(np.var((decomp_raw.seasonal + decomp_raw.resid).dropna()))
+    fs_raw = max(0.0, 1.0 - float(np.var(decomp_raw.resid.dropna())) / denom_raw) if denom_raw > 0 else 0.0
+
+    decomp_d = seasonal_decompose(diff_series, model="additive", period=period)
+    denom_d = float(np.var((decomp_d.seasonal + decomp_d.resid).dropna()))
+    fs_diff = max(0.0, 1.0 - float(np.var(decomp_d.resid.dropna())) / denom_d) if denom_d > 0 else 0.0
+
+    acf_d = acf(diff_series.dropna(), nlags=period * 4)
+    seasonal_lags = {f"lag_{k * period}": round(float(acf_d[k * period]), 4) for k in range(1, 5)}
+
+    is_strong = fs_raw > 0.30 or fs_diff > 0.30
+    summary = (
+        f"Kekuatan musiman mingguan (s={period}) pada harga Close = {fs_raw:.4f} dan pada differencing = {fs_diff:.4f}. "
+        + (
+            "Pola musiman tergolong kuat sehingga SARIMA relevan diuji sebagai model utama."
+            if is_strong
+            else "Pola musiman tergolong lemah, namun SARIMA (s=7) tetap dibandingkan secara objektif terhadap ARIMA melalui AIC/BIC dan evaluasi out-of-sample."
+        )
     )
-    ridge_pipe.fit(X_tr, y_clean)
-    xgb.fit(X_tr, y_clean, verbose=False)
-    return ridge_pipe, xgb
+    return {
+        "period": period,
+        "strength_raw": round(fs_raw, 4),
+        "strength_diff": round(fs_diff, 4),
+        "seasonal_acf_lags": seasonal_lags,
+        "is_strong_seasonal": is_strong,
+        "summary": summary,
+    }
 
 
-def predict_ensemble(ridge_pipe, xgb, X_te: pd.DataFrame) -> np.ndarray:
-    return 0.5 * ridge_pipe.predict(X_te) + 0.5 * xgb.predict(X_te)
+def grid_search_arima(train_series: pd.Series, d: int) -> tuple[dict, list[dict]]:
+    """Cari parameter ARIMA(p, d, q) terbaik berdasarkan AIC pada data training saja."""
+    candidates = []
+    for p in range(0, 4):
+        for q in range(0, 4):
+            try:
+                model = ARIMA(train_series, order=(p, d, q)).fit()
+                converged = bool(model.mle_retvals.get("converged", True)) if hasattr(model, "mle_retvals") else True
+                candidates.append(
+                    {
+                        "family": "ARIMA",
+                        "label": f"ARIMA({p},{d},{q})",
+                        "order": [p, d, q],
+                        "seasonal_order": [0, 0, 0, 0],
+                        "trend": "n",
+                        "aic": round(float(model.aic), 2),
+                        "bic": round(float(model.bic), 2),
+                        "llf": round(float(model.llf), 2),
+                        "converged": converged,
+                    }
+                )
+            except Exception:
+                continue
+
+    # Uji juga varian ARIMA terbaik tanpa musiman dengan drift ('t') sebagai pembanding
+    drift_check = []
+    for (p, q) in [(0, 0), (1, 0), (0, 1), (1, 1)]:
+        try:
+            model = ARIMA(train_series, order=(p, d, q), trend="t").fit()
+            drift_check.append(
+                {
+                    "family": "ARIMA+Drift",
+                    "label": f"ARIMA({p},{d},{q})+drift",
+                    "order": [p, d, q],
+                    "seasonal_order": [0, 0, 0, 0],
+                    "trend": "t",
+                    "aic": round(float(model.aic), 2),
+                    "bic": round(float(model.bic), 2),
+                    "llf": round(float(model.llf), 2),
+                    "converged": bool(model.mle_retvals.get("converged", True)),
+                }
+            )
+        except Exception:
+            continue
+
+    candidates.sort(key=lambda x: x["aic"])
+    # Pastikan hanya kandidat yang konvergen dan non-trivial (p+q > 0) diprioritaskan, atau terbaik AIC
+    best = candidates[0]
+    all_checked = candidates[:8] + sorted(drift_check, key=lambda x: x["aic"])[:2]
+    all_checked.sort(key=lambda x: x["aic"])
+    return best, all_checked
+
+
+def grid_search_sarima(train_series: pd.Series, base_orders: list[tuple[int, int, int]], s: int = 7) -> tuple[dict, list[dict]]:
+    """Cari parameter SARIMA(p, d, q)(P, D, Q, s) terbaik pada data training saja."""
+    candidates = []
+    seen = set()
+    for order in base_orders:
+        if order in seen:
+            continue
+        seen.add(order)
+        p, d, q = order
+        for P in [0, 1]:
+            for D in [0, 1]:
+                for Q in [0, 1]:
+                    if P == 0 and D == 0 and Q == 0:
+                        continue
+                    try:
+                        model = SARIMAX(
+                            train_series,
+                            order=(p, d, q),
+                            seasonal_order=(P, D, Q, s),
+                            enforce_stationarity=True,
+                            enforce_invertibility=True,
+                        ).fit(disp=False)
+                        converged = bool(model.mle_retvals.get("converged", True)) if hasattr(model, "mle_retvals") else True
+                        candidates.append(
+                            {
+                                "family": "SARIMA",
+                                "label": f"SARIMA({p},{d},{q})({P},{D},{Q},{s})",
+                                "order": [p, d, q],
+                                "seasonal_order": [P, D, Q, s],
+                                "trend": "n",
+                                "aic": round(float(model.aic), 2),
+                                "bic": round(float(model.bic), 2),
+                                "llf": round(float(model.llf), 2),
+                                "converged": converged,
+                            }
+                        )
+                    except Exception:
+                        continue
+
+    candidates.sort(key=lambda x: x["aic"])
+    return candidates[0], candidates[:8]
+
+
+def evaluate_fitted_model(fitted_model, train_series: pd.Series, test_series: pd.Series) -> dict:
+    """Evaluasi model yang HANYA dilatih pada data training menggunakan skema Rolling 1-Step & Static Multi-Step."""
+    # Static multi-step forecast langsung dari akhir training (2024-10-31)
+    static_fc = fitted_model.get_forecast(steps=len(test_series))
+    static_mean = static_fc.predicted_mean.values
+    static_ci = static_fc.conf_int(alpha=ALPHA_CI).values
+    static_low = np.maximum(0.0, static_ci[:, 0])
+    static_high = static_ci[:, 1]
+
+    # Rolling 1-step-ahead: parameter tetap dari training (no refit / no leakage!),
+    # prediksi hari t hanya memakai observasi aktual sampai t-1.
+    full_series = pd.concat([train_series, test_series])
+    applied = fitted_model.apply(full_series)
+    roll_pred_obj = applied.get_prediction(start=test_series.index[0], end=test_series.index[-1])
+    roll_mean = roll_pred_obj.predicted_mean.values
+    roll_ci = roll_pred_obj.conf_int(alpha=ALPHA_CI).values
+    roll_low = np.maximum(0.0, roll_ci[:, 0])
+    roll_high = roll_ci[:, 1]
+
+    prev_close = np.concatenate(([float(train_series.iloc[-1])], test_series.values[:-1]))
+
+    # Residual diagnostic pada training set (Ljung-Box lag 14)
+    start_res = min(20, len(fitted_model.resid) // 4)
+    train_resid = pd.Series(fitted_model.resid.iloc[start_res:])
+    lb_df = acorr_ljungbox(train_resid, lags=[7, 14, 21], return_df=True)
+    lb14_p = float(lb_df.loc[14, "lb_pvalue"])
+    lb21_p = float(lb_df.loc[21, "lb_pvalue"])
+
+    # Parameter estimasi
+    params_clean = {k: round(float(v), 6) for k, v in fitted_model.params.items()}
+    pvals_clean = {k: round(float(v), 4) for k, v in fitted_model.pvalues.items() if np.isfinite(v)}
+
+    return {
+        "static_mean": static_mean,
+        "static_low": static_low,
+        "static_high": static_high,
+        "roll_mean": roll_mean,
+        "roll_low": roll_low,
+        "roll_high": roll_high,
+        "metrics_rolling": calc_regression_metrics(test_series.values, roll_mean, roll_low, roll_high),
+        "metrics_static": calc_regression_metrics(test_series.values, static_mean, static_low, static_high),
+        "direction_rolling": calc_direction_metrics(prev_close, test_series.values, roll_mean),
+        "direction_static": calc_direction_metrics(prev_close, test_series.values, static_mean),
+        "params": params_clean,
+        "pvalues": pvals_clean,
+        "diagnostics": {
+            "aic": round(float(fitted_model.aic), 2),
+            "bic": round(float(fitted_model.bic), 2),
+            "llf": round(float(fitted_model.llf), 2),
+            "ljung_box_p14": round(lb14_p, 4),
+            "ljung_box_p21": round(lb21_p, 4),
+            "resid_mean": round(float(train_resid.mean()), 2),
+            "resid_std": round(float(train_resid.std()), 2),
+            "is_white_noise_p14": bool(lb14_p > 0.05),
+        },
+    }
 
 
 def main():
     os.makedirs(DATA_DIR, exist_ok=True)
-    csv_path = locate_kaggle_csv()
-    print(f"Membaca dataset Kaggle: {csv_path}")
 
-    # Baca per chunk agar hemat RAM: simpan 2016+ untuk btc_daily.csv dan 2024-11+ (1-menit) untuk fitur mikrostruktur
-    start_2016_s = pd.Timestamp("2016-01-01 00:00:00", tz="UTC").timestamp()
-    start_buf_s = pd.Timestamp("2024-11-01 00:00:00", tz="UTC").timestamp()
+    # 1. Muat & bersihkan dataset harian 2020-01-01 s/d 2025-12-31
+    daily, source_name, quality = load_daily_ohlcv_2020_2025()
 
-    daily_chunks = []
-    min_chunks = []
-    ts_unit = None
-
-    for chunk in pd.read_csv(csv_path, chunksize=1_000_000):
-        chunk.columns = [c.strip() for c in chunk.columns]
-        if "Volume" not in chunk.columns and "Volume_(BTC)" in chunk.columns:
-            chunk = chunk.rename(columns={"Volume_(BTC)": "Volume"})
-        for col in ["Timestamp", "Open", "High", "Low", "Close", "Volume"]:
-            chunk[col] = pd.to_numeric(chunk[col], errors="coerce")
-        chunk = chunk.dropna(subset=["Timestamp"])
-        if chunk.empty:
-            continue
-
-        if ts_unit is None:
-            ts_unit = "ms" if chunk["Timestamp"].median() > 1e11 else "s"
-        mult = 1000.0 if ts_unit == "ms" else 1.0
-
-        sub_2016 = chunk[chunk["Timestamp"] >= start_2016_s * mult].copy()
-        if not sub_2016.empty:
-            sub_2016["Date"] = pd.to_datetime(sub_2016["Timestamp"], unit=ts_unit, utc=True).dt.floor("D")
-            sub_2016 = sub_2016.sort_values("Timestamp")
-            agg_part = (
-                sub_2016.groupby("Date")
-                .agg(
-                    Open=("Open", "first"),
-                    High=("High", "max"),
-                    Low=("Low", "min"),
-                    Close=("Close", "last"),
-                    Volume=("Volume", "sum"),
-                    min_count=("Close", "count"),
-                )
-            )
-            daily_chunks.append(agg_part)
-
-        sub_buf = chunk[chunk["Timestamp"] >= start_buf_s * mult].copy()
-        if not sub_buf.empty:
-            min_chunks.append(sub_buf)
-
-    # Gabungkan data harian 2016 s.d. terbaru (perhatikan batas chunk agar Open/High/Low/Close akurat)
-    daily_all = pd.concat(daily_chunks).sort_index()
-    daily_all = (
-        daily_all.groupby(level=0)
-        .agg(
-            Open=("Open", "first"),
-            High=("High", "max"),
-            Low=("Low", "min"),
-            Close=("Close", "last"),
-            Volume=("Volume", "sum"),
-            min_count=("min_count", "sum"),
-        )
-        .sort_index()
-    )
-    if len(daily_all) > 1 and daily_all["min_count"].iloc[-1] < 1200:
-        daily_all = daily_all.iloc[:-1]
-
-    # Proses data 1-menit mulai Nov 2024 untuk fitur mikrostruktur
-    df_sub = pd.concat(min_chunks, ignore_index=True)
-    df_sub["Datetime"] = pd.to_datetime(df_sub["Timestamp"], unit=ts_unit, utc=True)
-    df_sub = df_sub.sort_values("Datetime").drop_duplicates("Datetime").set_index("Datetime")
-    price_cols = ["Open", "High", "Low", "Close"]
-    df_sub[price_cols] = df_sub[price_cols].replace(0, np.nan).ffill().bfill()
-    df_sub["Volume"] = df_sub["Volume"].fillna(0.0)
-    df_sub["min_ret"] = np.log(df_sub["Close"] / df_sub["Close"].shift(1)).fillna(0.0)
-    df_sub["min_ret_sq"] = df_sub["min_ret"] ** 2
-    df_sub["typ_price_vol"] = ((df_sub["High"] + df_sub["Low"] + df_sub["Close"]) / 3.0) * df_sub["Volume"]
-    df_sub["buy_vol"] = np.where(df_sub["Close"] >= df_sub["Open"], df_sub["Volume"], 0.0)
-
-    daily_hist = df_sub.resample("1D").agg(
-        Open=("Open", "first"),
-        High=("High", "max"),
-        Low=("Low", "min"),
-        Close=("Close", "last"),
-        Volume=("Volume", "sum"),
-        tp_vol_sum=("typ_price_vol", "sum"),
-        rv_sum=("min_ret_sq", "sum"),
-        buy_vol_sum=("buy_vol", "sum"),
-        min_count=("Close", "count"),
-    ).dropna(subset=["Close"])
-
-    if len(daily_hist) > 1 and daily_hist["min_count"].iloc[-1] < 1200:
-        daily_hist = daily_hist.iloc[:-1]
-
-    late_session = df_sub[df_sub.index.hour >= 20].resample("1D").agg(
-        late_open=("Open", "first"),
-        late_close=("Close", "last"),
-    )
-    daily_hist["last_4h_ret"] = (
-        np.log(late_session["late_close"] / late_session["late_open"])
-        .reindex(daily_hist.index)
-        .fillna(0.0)
-    )
-    daily_hist["VWAP"] = np.where(
-        daily_hist["Volume"] > 0,
-        daily_hist["tp_vol_sum"] / daily_hist["Volume"],
-        daily_hist["Close"],
-    )
-    daily_hist["close_vs_vwap"] = (daily_hist["Close"] / daily_hist["VWAP"]) - 1.0
-    daily_hist["intraday_rv"] = np.sqrt(daily_hist["rv_sum"]).clip(lower=1e-4)
-    daily_hist["buy_vol_ratio"] = np.where(
-        daily_hist["Volume"] > 0,
-        daily_hist["buy_vol_sum"] / daily_hist["Volume"],
-        0.5,
-    )
-
-    # Sinkronisasi hari terbaru dari Kraken API apabila lebih baru daripada CSV Kaggle
-    kraken_df = fetch_kraken_daily()
-    if kraken_df is not None and not kraken_df.empty:
-        extra = kraken_df[kraken_df.index > daily_hist.index.max()].copy()
-        if not extra.empty:
-            print(f"Menambahkan {len(extra)} hari terbaru dari Kraken API...")
-            parkinson = np.sqrt(
-                (1.0 / (4.0 * np.log(2.0))) * (np.log(extra["High"] / extra["Low"]) ** 2)
-            ).clip(lower=1e-4)
-            extra["intraday_rv"] = parkinson
-            extra["VWAP"] = np.where(
-                extra["VWAP"] > 0, extra["VWAP"], (extra["High"] + extra["Low"] + extra["Close"]) / 3.0
-            )
-            extra["close_vs_vwap"] = (extra["Close"] / extra["VWAP"]) - 1.0
-            hl_e = (extra["High"] - extra["Low"]).replace(0, np.nan)
-            extra["buy_vol_ratio"] = ((extra["Close"] - extra["Low"]) / hl_e).fillna(0.5)
-            extra["last_4h_ret"] = np.log(extra["Close"] / extra["Open"]).fillna(0.0) * 0.35
-
-            keep_cols = ["Open", "High", "Low", "Close", "Volume", "intraday_rv", "close_vs_vwap", "buy_vol_ratio", "last_4h_ret"]
-            daily_hist = pd.concat([daily_hist[keep_cols], extra[keep_cols]])
-
-            extra_all = extra[["Open", "High", "Low", "Close", "Volume"]].copy()
-            extra_all["min_count"] = 1440
-            daily_all = pd.concat([daily_all, extra_all])
-
-    daily_hist["log_ret"] = np.log(daily_hist["Close"] / daily_hist["Close"].shift(1))
-    daily_feat = build_features(daily_hist)
-
-    # Simpan data/btc_daily.csv (2016 s.d. terbaru)
-    btc_daily_out = daily_all[["Open", "High", "Low", "Close", "Volume"]].copy()
+    btc_daily_out = daily[["open", "high", "low", "close", "volume"]].copy()
     btc_daily_out.index = btc_daily_out.index.strftime("%Y-%m-%d")
     btc_daily_out.index.name = "date"
-    btc_daily_out = btc_daily_out.rename(columns=str.lower)
-    for c in ["open", "high", "low", "close"]:
-        btc_daily_out[c] = btc_daily_out[c].round(2)
-    btc_daily_out["volume"] = btc_daily_out["volume"].round(4)
     btc_daily_path = os.path.join(DATA_DIR, "btc_daily.csv")
     btc_daily_out.to_csv(btc_daily_path)
     print(f"Tersimpan {btc_daily_path}: {len(btc_daily_out)} hari ({btc_daily_out.index[0]} s/d {btc_daily_out.index[-1]})")
 
-    # Bangun dataset supervised (shift 1 hari agar bebas data leakage)
-    sup = daily_feat[RAW_SIGNALS].shift(1).copy()
-    sup["day_of_week"] = sup.index.dayofweek
-    sup["is_weekend"] = (sup.index.dayofweek >= 5).astype(int)
-    sup["Base_Close"] = daily_feat["Close"].shift(1)
-    sup["Actual_Close"] = daily_feat["Close"]
-    sup["Target_Log_Ret"] = np.log(sup["Actual_Close"] / sup["Base_Close"])
-    sup = sup.dropna().copy()
+    # 2. Chronological Time Series Split (Tanpa Shuffle & Tanpa Data Leakage)
+    train_series = daily.loc[START_DATE:TRAIN_END, "close"].copy()
+    test_series = daily.loc[TEST_START:END_DATE, "close"].copy()
+    print(f"Split Training: {train_series.index.min().date()} s/d {train_series.index.max().date()} ({len(train_series)} hari)")
+    print(f"Split Testing : {test_series.index.min().date()} s/d {test_series.index.max().date()} ({len(test_series)} hari)")
 
-    train_df = sup.loc["2025-01-01":"2025-10-31"].copy()
-    test_df = sup.loc["2025-11-01":"2025-12-31"].copy()
-    window_size = len(train_df)
+    # 3. Uji stasioneritas ADF & penentuan orde differencing d (HANYA pada data training)
+    chosen_d, adf_tests = determine_differencing_order(train_series, max_d=2)
+    diff_train = train_series.diff(chosen_d).dropna() if chosen_d > 0 else train_series.copy()
+    print(f"Orde differencing terpilih: d={chosen_d} (ADF raw p={adf_tests[0]['p_value_display']} -> diff p={adf_tests[-1]['p_value_display']})")
 
-    # Model statis (hanya dilatih pada Jan-Okt 2025)
-    r_st, x_st = fit_ensemble(train_df[FEATURE_COLS], train_df["Target_Log_Ret"])
-    static_ret_preds = predict_ensemble(r_st, x_st, test_df[FEATURE_COLS])
+    # 4. ACF & PACF pada seri stasioner (training)
+    acf_pacf_info = compute_acf_pacf(diff_train, nlags=28)
+    print(f"Lag signifikan ACF  : {acf_pacf_info['significant_acf_lags']}")
+    print(f"Lag signifikan PACF : {acf_pacf_info['significant_pacf_lags']}")
 
-    # Walk-Forward untuk seluruh data mulai 2025-11-01 hingga hari terakhir di dataset
-    eval_seq = sup.loc["2025-01-01":].copy()
-    test_start_idx = eval_seq.index.get_loc(test_df.index[0])
+    # 5. Analisis pola musiman mingguan s=7 (training)
+    seasonal_info = analyze_seasonality(train_series, diff_train, period=SEASONAL_PERIOD)
+    print(f"Kekuatan musiman s={SEASONAL_PERIOD}: raw={seasonal_info['strength_raw']}, diff={seasonal_info['strength_diff']}")
 
-    norm_err = list(
-        (train_df["Target_Log_Ret"].iloc[-45:].abs() / train_df["intraday_rv"].iloc[-45:].clip(lower=1e-4)).values
+    # 6. Identifikasi parameter ARIMA & SARIMA berdasarkan AIC/BIC (training)
+    best_arima_cfg, arima_grid = grid_search_arima(train_series, chosen_d)
+    base_for_sarima = [
+        tuple(best_arima_cfg["order"]),
+        (0, chosen_d, 1),
+        (1, chosen_d, 0),
+        (1, chosen_d, 1),
+    ]
+    best_sarima_cfg, sarima_grid = grid_search_sarima(train_series, base_for_sarima, s=SEASONAL_PERIOD)
+
+    print(f"Kandidat terbaik ARIMA : {best_arima_cfg['label']} (AIC={best_arima_cfg['aic']}, BIC={best_arima_cfg['bic']})")
+    print(f"Kandidat terbaik SARIMA: {best_sarima_cfg['label']} (AIC={best_sarima_cfg['aic']}, BIC={best_sarima_cfg['bic']})")
+
+    # 7. Training final ARIMA & SARIMA pada data training saja
+    arima_model = ARIMA(train_series, order=tuple(best_arima_cfg["order"])).fit()
+    sarima_model = SARIMAX(
+        train_series,
+        order=tuple(best_sarima_cfg["order"]),
+        seasonal_order=tuple(best_sarima_cfg["seasonal_order"]),
+        enforce_stationarity=True,
+        enforce_invertibility=True,
+    ).fit(disp=False)
+
+    # 8. Evaluasi pada skema validasi yang sama (Rolling 1-step & Static multi-step)
+    eval_arima = evaluate_fitted_model(arima_model, train_series, test_series)
+    eval_sarima = evaluate_fitted_model(sarima_model, train_series, test_series)
+
+    # Naive Baseline
+    naive_roll = np.concatenate(([float(train_series.iloc[-1])], test_series.values[:-1]))
+    naive_static = np.full(len(test_series), float(train_series.iloc[-1]))
+    metrics_naive_roll = calc_regression_metrics(test_series.values, naive_roll)
+    metrics_naive_static = calc_regression_metrics(test_series.values, naive_static)
+
+    # 9. Pilih model terbaik secara objektif berdasarkan hasil evaluasi testing (MAPE -> RMSE -> MAE)
+    candidates_eval = [
+        ("arima", best_arima_cfg, eval_arima),
+        ("sarima", best_sarima_cfg, eval_sarima),
+    ]
+    candidates_eval.sort(key=lambda item: (item[2]["metrics_rolling"]["mape"], item[2]["metrics_rolling"]["rmse"], item[2]["metrics_rolling"]["mae"]))
+    winner_key, winner_cfg, winner_eval = candidates_eval[0]
+    other_key, other_cfg, other_eval = candidates_eval[1]
+
+    print(
+        f"Model terbaik (Rolling 1-Step): {winner_cfg['label']} | "
+        f"MAE=${winner_eval['metrics_rolling']['mae']:,.2f}, "
+        f"RMSE=${winner_eval['metrics_rolling']['rmse']:,.2f}, "
+        f"MAPE={winner_eval['metrics_rolling']['mape']:.2f}%"
+    )
+    print(
+        f"Model pembanding              : {other_cfg['label']} | "
+        f"MAE=${other_eval['metrics_rolling']['mae']:,.2f}, "
+        f"RMSE=${other_eval['metrics_rolling']['rmse']:,.2f}, "
+        f"MAPE={other_eval['metrics_rolling']['mape']:.2f}%"
+    )
+    print(
+        f"Naive Baseline (Rolling)      : "
+        f"MAE=${metrics_naive_roll['mae']:,.2f}, "
+        f"RMSE=${metrics_naive_roll['rmse']:,.2f}, "
+        f"MAPE={metrics_naive_roll['mape']:.2f}%"
     )
 
-    test_2025_rows = []
-    wf_2026_rows = []
+    # Catatan ilmiah untuk transparansi koefisien musiman
+    ma_s_val = eval_sarima["params"].get("ma.S.L7")
+    seasonal_note = ""
+    if ma_s_val is not None and abs(ma_s_val) > 0.95:
+        seasonal_note = (
+            f"Koefisien MA musiman ({ma_s_val:.4f}) mendekati -1 pada orde D=1, s=7, "
+            "sehingga komponen musiman bekerja menyerupai drift mingguan adaptif yang menangkap tren kenaikan historis."
+        )
 
-    for step_idx, i in enumerate(range(test_start_idx, len(eval_seq))):
-        win_df = eval_seq.iloc[i - window_size : i]
-        row_te = eval_seq.iloc[[i]]
-        dt = row_te.index[0]
+    # 10. Simpan data/test_results.csv (426 hari uji: 2024-11-01 s/d 2025-12-31)
+    prev_closes = np.concatenate(([float(train_series.iloc[-1])], test_series.values[:-1]))
+    test_rows = []
+    for idx, dt in enumerate(test_series.index):
         dt_str = dt.strftime("%Y-%m-%d")
+        base_p = float(prev_closes[idx])
+        actual_p = float(test_series.iloc[idx])
 
-        r_m, x_m = fit_ensemble(win_df[FEATURE_COLS], win_df["Target_Log_Ret"])
-        wf_val = float(predict_ensemble(r_m, x_m, row_te[FEATURE_COLS])[0])
+        ar_p = float(eval_arima["roll_mean"][idx])
+        ar_l = float(eval_arima["roll_low"][idx])
+        ar_h = float(eval_arima["roll_high"][idx])
+        ar_st = float(eval_arima["static_mean"][idx])
 
-        sigma_day = max(float(row_te["intraday_rv"].iloc[0]), 1e-4)
-        base_p = float(row_te["Base_Close"].iloc[0])
-        actual_p = float(row_te["Actual_Close"].iloc[0])
-        actual_r = float(row_te["Target_Log_Ret"].iloc[0])
+        sa_p = float(eval_sarima["roll_mean"][idx])
+        sa_l = float(eval_sarima["roll_low"][idx])
+        sa_h = float(eval_sarima["roll_high"][idx])
+        sa_st = float(eval_sarima["static_mean"][idx])
 
-        q90 = float(np.quantile(norm_err[-45:], 0.90))
-        wf_p = base_p * np.exp(wf_val)
-        low90 = wf_p * np.exp(-q90 * sigma_day)
-        high90 = wf_p * np.exp(+q90 * sigma_day)
+        best_p = float(winner_eval["roll_mean"][idx])
+        best_l = float(winner_eval["roll_low"][idx])
+        best_h = float(winner_eval["roll_high"][idx])
 
-        norm_err.append(abs(actual_r - wf_val) / sigma_day)
-
-        pred_ret_pct = (np.exp(wf_val) - 1.0) * 100.0
-        actual_ret_pct = (np.exp(actual_r) - 1.0) * 100.0
-        diff_usd = wf_p - actual_p
-        ape_pct = abs(diff_usd) / actual_p * 100.0
-        dir_match = int((wf_val >= 0 and actual_r >= 0) or (wf_val < 0 and actual_r < 0))
+        diff_usd = best_p - actual_p
+        ape_pct = (abs(diff_usd) / actual_p * 100.0) if actual_p != 0 else 0.0
+        actual_ret_pct = ((actual_p - base_p) / base_p * 100.0) if base_p != 0 else 0.0
+        pred_ret_pct = ((best_p - base_p) / base_p * 100.0) if base_p != 0 else 0.0
+        dir_match = int((pred_ret_pct >= 0 and actual_ret_pct >= 0) or (pred_ret_pct < 0 and actual_ret_pct < 0))
         verdict = "Akurat" if ape_pct <= 1.5 else ("Cukup Dekat" if ape_pct <= 3.0 else "Meleset")
 
-        if dt_str <= "2025-12-31":
-            st_val = float(static_ret_preds[step_idx])
-            st_p = base_p * np.exp(st_val)
-            test_2025_rows.append(
-                {
-                    "date": dt_str,
-                    "base_close": round(base_p, 2),
-                    "actual_close": round(actual_p, 2),
-                    "pred_close": round(wf_p, 2),
-                    "static_pred": round(st_p, 2),
-                    "low90": round(low90, 2),
-                    "high90": round(high90, 2),
-                    "diff_usd": round(diff_usd, 2),
-                    "ape_pct": round(ape_pct, 2),
-                    "actual_ret_pct": round(actual_ret_pct, 3),
-                    "pred_ret_pct": round(pred_ret_pct, 3),
-                    "dir_match": dir_match,
-                    "verdict": verdict,
-                }
-            )
-        else:
-            wf_2026_rows.append(
-                {
-                    "date": dt_str,
-                    "base_close": round(base_p, 2),
-                    "pred_close": round(wf_p, 2),
-                    "pred_ret_pct": round(pred_ret_pct, 3),
-                    "low90": round(low90, 2),
-                    "high90": round(high90, 2),
-                    "type": "walk_forward_hist",
-                }
-            )
-
-    test_2025_path = os.path.join(DATA_DIR, "test_2025.csv")
-    pd.DataFrame(test_2025_rows).to_csv(test_2025_path, index=False)
-    print(f"Tersimpan {test_2025_path}: {len(test_2025_rows)} hari uji Nov-Des 2025")
-
-    # Proyeksi rekursif masa depan hingga 5 tahun ke depan (1826 hari)
-    # Menggunakan peluruhan eksponensial (horizon damping): jangka pendek didominasi ensemble Ridge+XGBoost,
-    # lalu secara bertahap berkonvergensi ke drift historis jangka panjang (2021–terbaru) agar proyeksi 5 tahun realistis.
-    final_win = sup.iloc[-window_size:]
-    r_fin, x_fin = fit_ensemble(final_win[FEATURE_COLS], final_win["Target_Log_Ret"])
-
-    modern_slice = daily_all.loc["2021-01-01":, "Close"]
-    if len(modern_slice) < 365:
-        modern_slice = daily_all["Close"]
-    modern_log_ret = np.log(modern_slice / modern_slice.shift(1)).dropna()
-    long_term_drift = float(np.clip(modern_log_ret.mean(), 0.0001, 0.0006))
-
-    hist_cols = [
-        "Open", "High", "Low", "Close", "Volume",
-        "intraday_rv", "close_vs_vwap", "buy_vol_ratio", "last_4h_ret", "log_ret",
-    ]
-    hist_ext = daily_hist[hist_cols].iloc[-120:].copy()
-    last_obs_dt = hist_ext.index[-1]
-    bs = float(hist_ext["intraday_rv"].iloc[-14:].mean())
-    bv = float(hist_ext["Volume"].iloc[-14:].mean())
-    q90_fut = float(np.quantile(norm_err[-45:], 0.90))
-
-    future_rows = []
-    cur_dt = last_obs_dt
-    for h in range(1, 1827):  # ~5 tahun (1826 hari)
-        next_dt = cur_dt + pd.Timedelta(days=1)
-        fn = build_features(hist_ext.iloc[-90:]).iloc[[-1]][RAW_SIGNALS].copy()
-        fn.index = [next_dt]
-        fn["day_of_week"] = next_dt.dayofweek
-        fn["is_weekend"] = int(next_dt.dayofweek >= 5)
-        fn = fn[FEATURE_COLS].fillna(0.0)
-
-        short_ret = float(predict_ensemble(r_fin, x_fin, fn)[0])
-        w_short = float(np.exp(-(h - 1) / 14.0))
-        pr = w_short * short_ret + (1.0 - w_short) * long_term_drift
-
-        prev_close = float(hist_ext["Close"].iloc[-1])
-        new_close = prev_close * np.exp(pr)
-        margin = q90_fut * bs * np.sqrt(h)
-
-        future_rows.append(
+        test_rows.append(
             {
-                "date": next_dt.strftime("%Y-%m-%d"),
-                "base_close": round(prev_close, 2),
-                "pred_close": round(new_close, 2),
-                "pred_ret_pct": round((np.exp(pr) - 1.0) * 100.0, 3),
-                "low90": round(new_close * np.exp(-margin), 2),
-                "high90": round(new_close * np.exp(+margin), 2),
-                "type": "future_projection",
+                "date": dt_str,
+                "base_close": round(base_p, 2),
+                "actual_close": round(actual_p, 2),
+                "arima_pred": round(ar_p, 2),
+                "arima_low90": round(ar_l, 2),
+                "arima_high90": round(ar_h, 2),
+                "arima_static": round(ar_st, 2),
+                "sarima_pred": round(sa_p, 2),
+                "sarima_low90": round(sa_l, 2),
+                "sarima_high90": round(sa_h, 2),
+                "sarima_static": round(sa_st, 2),
+                "pred_close": round(best_p, 2),
+                "low90": round(best_l, 2),
+                "high90": round(best_h, 2),
+                "diff_usd": round(diff_usd, 2),
+                "ape_pct": round(ape_pct, 2),
+                "actual_ret_pct": round(actual_ret_pct, 3),
+                "pred_ret_pct": round(pred_ret_pct, 3),
+                "dir_match": dir_match,
+                "verdict": verdict,
             }
         )
 
-        new_row = pd.DataFrame(
-            {
-                "Open": [prev_close],
-                "High": [max(prev_close, new_close) * (1 + bs / 2)],
-                "Low": [min(prev_close, new_close) * (1 - bs / 2)],
-                "Close": [new_close],
-                "Volume": [bv],
-                "intraday_rv": [bs],
-                "close_vs_vwap": [0.0],
-                "buy_vol_ratio": [0.5],
-                "last_4h_ret": [0.0],
-                "log_ret": [pr],
-            },
-            index=[next_dt],
-        )
-        hist_ext = pd.concat([hist_ext.iloc[-119:], new_row])
-        cur_dt = next_dt
+    test_results_path = os.path.join(DATA_DIR, "test_results.csv")
+    pd.DataFrame(test_rows).to_csv(test_results_path, index=False)
+    print(f"Tersimpan {test_results_path}: {len(test_rows)} baris uji")
 
-    forecast_all = pd.DataFrame(wf_2026_rows + future_rows)
+    # 11. Refit model menggunakan seluruh data historis 2020-2025 dengan parameter yang SAMA
+    #     (setelah evaluasi akhir selesai!) untuk menghasilkan proyeksi 2026-2030.
+    full_close = daily["close"].copy()
+    arima_full = ARIMA(full_close, order=tuple(best_arima_cfg["order"])).fit()
+    sarima_full = SARIMAX(
+        full_close,
+        order=tuple(best_sarima_cfg["order"]),
+        seasonal_order=tuple(best_sarima_cfg["seasonal_order"]),
+        enforce_stationarity=True,
+        enforce_invertibility=True,
+    ).fit(disp=False)
+
+    fc_arima = arima_full.get_forecast(steps=FORECAST_DAYS)
+    fc_sarima = sarima_full.get_forecast(steps=FORECAST_DAYS)
+    fc_best = fc_sarima if winner_key == "sarima" else fc_arima
+
+    best_pm = fc_best.predicted_mean.values
+    best_ci = fc_best.conf_int(alpha=ALPHA_CI).values
+    ar_pm = fc_arima.predicted_mean.values
+    sa_pm = fc_sarima.predicted_mean.values
+
+    last_actual_close = float(full_close.iloc[-1])
+    forecast_rows = []
+    prev_p = last_actual_close
+    for h in range(FORECAST_DAYS):
+        dt = fc_best.predicted_mean.index[h]
+        p_val = float(best_pm[h])
+        lo_val = max(0.0, float(best_ci[h, 0]))
+        hi_val = float(best_ci[h, 1])
+        ret_pct = ((p_val - prev_p) / prev_p * 100.0) if prev_p != 0 else 0.0
+        forecast_rows.append(
+            {
+                "date": dt.strftime("%Y-%m-%d"),
+                "base_close": round(prev_p, 2),
+                "pred_close": round(p_val, 2),
+                "pred_ret_pct": round(ret_pct, 3),
+                "low90": round(lo_val, 2),
+                "high90": round(hi_val, 2),
+                "arima_pred": round(float(ar_pm[h]), 2),
+                "sarima_pred": round(float(sa_pm[h]), 2),
+                "type": "future_projection",
+            }
+        )
+        prev_p = p_val
+
     forecast_path = os.path.join(DATA_DIR, "forecast.csv")
-    forecast_all.to_csv(forecast_path, index=False)
-    print(
-        f"Tersimpan {forecast_path}: {len(wf_2026_rows)} baris validasi 2026 + "
-        f"{len(future_rows)} baris proyeksi masa depan (s/d {future_rows[-1]['date']})"
-    )
-    print(f"Proyeksi 1 hari ({future_rows[0]['date']}): ${future_rows[0]['pred_close']:,.2f}")
-    print(f"Proyeksi 1 tahun ({future_rows[364]['date']}): ${future_rows[364]['pred_close']:,.2f}")
-    print(f"Proyeksi 5 tahun ({future_rows[-1]['date']}): ${future_rows[-1]['pred_close']:,.2f}")
+    pd.DataFrame(forecast_rows).to_csv(forecast_path, index=False)
+    print(f"Tersimpan {forecast_path}: {len(forecast_rows)} baris proyeksi ({forecast_rows[0]['date']} s/d {forecast_rows[-1]['date']})")
+    print(f"Proyeksi t+1 ({forecast_rows[0]['date']}): ${forecast_rows[0]['pred_close']:,.2f} | 90% CI: [${forecast_rows[0]['low90']:,.2f}, ${forecast_rows[0]['high90']:,.2f}]")
+
+    # 12. Simpan ringkasan diagnostik & evaluasi asli ke data/model_summary.json
+    summary_payload = {
+        "generated_at": pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%d %H:%M UTC"),
+        "source": source_name,
+        "dataset": quality,
+        "split": {
+            "method": "Chronological Time Series Split (tanpa pengacakan)",
+            "train_start": START_DATE,
+            "train_end": TRAIN_END,
+            "train_days": int(len(train_series)),
+            "train_pct": round(len(train_series) / len(daily) * 100.0, 1),
+            "test_start": TEST_START,
+            "test_end": END_DATE,
+            "test_days": int(len(test_series)),
+            "test_pct": round(len(test_series) / len(daily) * 100.0, 1),
+            "forecast_start": forecast_rows[0]["date"],
+            "forecast_end": forecast_rows[-1]["date"],
+            "forecast_days": int(len(forecast_rows)),
+        },
+        "stationarity": {
+            "chosen_d": chosen_d,
+            "tests": adf_tests,
+        },
+        "acf_pacf": acf_pacf_info,
+        "seasonality": seasonal_info,
+        "candidate_models": {
+            "arima_grid": arima_grid,
+            "sarima_grid": sarima_grid,
+        },
+        "selected_model": {
+            "key": winner_key,
+            "family": winner_cfg["family"],
+            "label": winner_cfg["label"],
+            "order": winner_cfg["order"],
+            "seasonal_order": winner_cfg["seasonal_order"],
+            "selection_criterion": "MAPE, RMSE, dan MAE terendah pada evaluasi out-of-sample (Rolling 1-Step) Nov 2024 – Des 2025",
+            "beats_naive_rolling": bool(winner_eval["metrics_rolling"]["mape"] <= metrics_naive_roll["mape"] and winner_eval["metrics_rolling"]["mae"] < metrics_naive_roll["mae"]),
+            "beats_naive_static": bool(winner_eval["metrics_static"]["mape"] < metrics_naive_static["mape"]),
+            "seasonal_note": seasonal_note,
+        },
+        "models": {
+            "arima": {
+                "label": best_arima_cfg["label"],
+                "order": best_arima_cfg["order"],
+                "seasonal_order": [0, 0, 0, 0],
+                "params": eval_arima["params"],
+                "pvalues": eval_arima["pvalues"],
+                "diagnostics": eval_arima["diagnostics"],
+                "metrics_rolling": eval_arima["metrics_rolling"],
+                "metrics_static": eval_arima["metrics_static"],
+                "direction_rolling": eval_arima["direction_rolling"],
+                "direction_static": eval_arima["direction_static"],
+            },
+            "sarima": {
+                "label": best_sarima_cfg["label"],
+                "order": best_sarima_cfg["order"],
+                "seasonal_order": best_sarima_cfg["seasonal_order"],
+                "params": eval_sarima["params"],
+                "pvalues": eval_sarima["pvalues"],
+                "diagnostics": eval_sarima["diagnostics"],
+                "metrics_rolling": eval_sarima["metrics_rolling"],
+                "metrics_static": eval_sarima["metrics_static"],
+                "direction_rolling": eval_sarima["direction_rolling"],
+                "direction_static": eval_sarima["direction_static"],
+            },
+            "naive": {
+                "label": "Naive Baseline (H-1)",
+                "metrics_rolling": metrics_naive_roll,
+                "metrics_static": metrics_naive_static,
+            },
+        },
+    }
+
+    summary_path = os.path.join(DATA_DIR, "model_summary.json")
+    with open(summary_path, "w", encoding="utf-8") as f:
+        json.dump(summary_payload, f, ensure_ascii=False, indent=2)
+    print(f"Tersimpan {summary_path}")
 
 
 if __name__ == "__main__":

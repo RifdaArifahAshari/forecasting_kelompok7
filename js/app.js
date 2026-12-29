@@ -1,21 +1,27 @@
 /* ==========================================================================
-   BITCOIN FORECASTING DASHBOARD — STATIC CLIENT-SIDE APP (GITHUB PAGES)
-   Membaca data/btc_daily.csv, data/test_2025.csv, data/forecast.csv via fetch()
+   BITCOIN FORECASTING DASHBOARD — ARIMA / SARIMA (STATIC GITHUB PAGES)
+   Membaca data/btc_daily.csv, data/test_results.csv, data/forecast.csv,
+   dan data/model_summary.json secara dinamis via fetch().
    ========================================================================== */
 
 const state = {
   daily: [],
   dailyMap: new Map(),
-  test2025: [],
+  testRows: [],
   testMap: new Map(),
   forecast: [],
   forecastMap: new Map(),
+  summary: null,
   lastActualDate: null,
   lastActualClose: 0,
   minHistDate: null,
   maxForecastDate: null,
-  selectedDate: "2026-01-25",
-  overviewRange: "90", // default 90D seperti desain
+  selectedDate: "2025-11-15",
+  overviewRange: "90",
+  evalScheme: "rolling",
+  splitView: "full",
+  acfSeries: "acf",
+  candFamily: "arima",
   evalFilter: "all",
   evalSearch: "",
   charts: {},
@@ -39,12 +45,13 @@ function parseCSV(text) {
     const vals = line.split(",");
     const obj = {};
     for (let j = 0; j < headers.length; j++) {
+      const key = headers[j];
       const raw = vals[j] !== undefined ? vals[j].trim() : "";
-      if (j === 0 || headers[j] === "date" || headers[j] === "verdict" || headers[j] === "type") {
-        obj[headers[j]] = raw;
+      if (j === 0 || key === "date" || key === "verdict" || key === "type") {
+        obj[key] = raw;
       } else {
         const num = Number(raw);
-        obj[headers[j]] = Number.isNaN(num) ? raw : num;
+        obj[key] = Number.isNaN(num) ? raw : num;
       }
     }
     rows.push(obj);
@@ -84,12 +91,6 @@ function fmtDateLong(isoDate) {
   return `${Number(d)} ${BULAN_PANJANG[Number(m) - 1]} ${y}`;
 }
 
-function fmtChartLabel(isoDate) {
-  if (!isoDate || isoDate.length < 10) return isoDate || "";
-  const [y, m, d] = isoDate.split("-");
-  return `${Number(d)} ${BULAN_PENDEK[Number(m) - 1]} ${y}`;
-}
-
 function addDays(isoDate, delta) {
   const d = new Date(isoDate + "T00:00:00Z");
   d.setUTCDate(d.getUTCDate() + delta);
@@ -102,12 +103,13 @@ function getVerdict(ape) {
   return { label: "Meleset", cls: "bad" };
 }
 
-// ---------------- Plugin Chart.js: Garis Vertikal "Data terakhir" ----------------
-const lastDataLinePlugin = {
-  id: "lastDataLine",
+// ---------------- Plugin Chart.js: Garis Vertikal Penanda ----------------
+const verticalMarkerPlugin = {
+  id: "verticalMarker",
   afterDatasetsDraw(chart, args, pluginOptions) {
     const idx = pluginOptions ? pluginOptions.index : null;
     if (idx === null || idx === undefined || idx < 0) return;
+    const textLabel = pluginOptions.label || "Data terakhir";
 
     const { ctx, chartArea, scales } = chart;
     if (!chartArea || !scales || !scales.x) return;
@@ -116,7 +118,6 @@ const lastDataLinePlugin = {
     const { top, bottom } = chartArea;
 
     ctx.save();
-    // Garis vertikal putus-putus
     ctx.beginPath();
     ctx.setLineDash([4, 4]);
     ctx.strokeStyle = "#1E293B";
@@ -125,13 +126,10 @@ const lastDataLinePlugin = {
     ctx.lineTo(xPos, bottom);
     ctx.stroke();
 
-    // Label pill "Data terakhir"
-    const label = "Data terakhir";
     ctx.setLineDash([]);
     ctx.font = "600 11px Inter, Segoe UI, sans-serif";
-    const textW = ctx.measureText(label).width;
-    const padX = 9;
-    const boxW = textW + padX * 2;
+    const textW = ctx.measureText(textLabel).width;
+    const boxW = textW + 18;
     const boxH = 22;
     let boxX = xPos - boxW / 2;
     if (boxX < chartArea.left) boxX = chartArea.left;
@@ -150,111 +148,44 @@ const lastDataLinePlugin = {
     ctx.fillStyle = "#1E293B";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(label, boxX + boxW / 2, boxY + boxH / 2);
+    ctx.fillText(textLabel, boxX + boxW / 2, boxY + boxH / 2);
     ctx.restore();
   },
 };
-
-// ---------------- Perhitungan Metrik Evaluasi dari test_2025.csv ----------------
-function calcRegressionMetrics(yTrue, yPred, lowArr = null, highArr = null) {
-  const n = yTrue.length;
-  let sumAbs = 0;
-  let sumSq = 0;
-  let sumApe = 0;
-  let sumY = 0;
-  let covCount = 0;
-
-  for (let i = 0; i < n; i++) {
-    const err = yPred[i] - yTrue[i];
-    sumAbs += Math.abs(err);
-    sumSq += err * err;
-    sumApe += Math.abs(err) / yTrue[i];
-    sumY += yTrue[i];
-    if (lowArr && highArr && yTrue[i] >= lowArr[i] && yTrue[i] <= highArr[i]) {
-      covCount++;
-    }
-  }
-  const meanY = sumY / n;
-  let ssTot = 0;
-  for (let i = 0; i < n; i++) {
-    ssTot += (yTrue[i] - meanY) ** 2;
-  }
-  return {
-    mae: sumAbs / n,
-    rmse: Math.sqrt(sumSq / n),
-    mape: (sumApe / n) * 100,
-    r2: 1 - sumSq / ssTot,
-    cov90: lowArr ? (covCount / n) * 100 : null,
-  };
-}
-
-function calcClassificationMetrics(rows) {
-  let tn = 0, fp = 0, fn = 0, tp = 0;
-  rows.forEach((r) => {
-    const yt = r.actual_ret_pct >= 0 ? 1 : 0;
-    const yp = r.pred_ret_pct >= 0 ? 1 : 0;
-    if (yt === 0 && yp === 0) tn++;
-    else if (yt === 0 && yp === 1) fp++;
-    else if (yt === 1 && yp === 0) fn++;
-    else tp++;
-  });
-
-  const total = rows.length || 1;
-  const accuracy = ((tp + tn) / total) * 100;
-
-  const prec1 = tp + fp > 0 ? (tp / (tp + fp)) * 100 : 0;
-  const rec1 = tp + fn > 0 ? (tp / (tp + fn)) * 100 : 0;
-  const f1_1 = prec1 + rec1 > 0 ? (2 * prec1 * rec1) / (prec1 + rec1) : 0;
-
-  const prec0 = tn + fn > 0 ? (tn / (tn + fn)) * 100 : 0;
-  const rec0 = tn + fp > 0 ? (tn / (tn + fp)) * 100 : 0;
-  const f1_0 = prec0 + rec0 > 0 ? (2 * prec0 * rec0) / (prec0 + rec0) : 0;
-
-  const sup1 = tp + fn;
-  const sup0 = tn + fp;
-  const precW = (prec1 * sup1 + prec0 * sup0) / total;
-  const recW = (rec1 * sup1 + rec0 * sup0) / total;
-  const f1W = (f1_1 * sup1 + f1_0 * sup0) / total;
-
-  return {
-    accuracy,
-    precW,
-    recW,
-    f1W,
-    naik: { precision: prec1, recall: rec1, f1: f1_1, support: sup1 },
-    turun: { precision: prec0, recall: rec0, f1: f1_0, support: sup0 },
-    cm: { tn, fp, fn, tp },
-  };
-}
 
 // ---------------- Inisialisasi & Muat Data ----------------
 async function initApp() {
   const banner = document.getElementById("loadingBanner");
   try {
-    const [dailyText, testText, forecastText] = await Promise.all([
+    const [dailyText, testText, forecastText, summaryJson] = await Promise.all([
       fetch("data/btc_daily.csv").then((r) => {
         if (!r.ok) throw new Error("Gagal memuat data/btc_daily.csv");
         return r.text();
       }),
-      fetch("data/test_2025.csv").then((r) => {
-        if (!r.ok) throw new Error("Gagal memuat data/test_2025.csv");
+      fetch("data/test_results.csv").then((r) => {
+        if (!r.ok) throw new Error("Gagal memuat data/test_results.csv");
         return r.text();
       }),
       fetch("data/forecast.csv").then((r) => {
         if (!r.ok) throw new Error("Gagal memuat data/forecast.csv");
         return r.text();
       }),
+      fetch("data/model_summary.json").then((r) => {
+        if (!r.ok) throw new Error("Gagal memuat data/model_summary.json");
+        return r.json();
+      }),
     ]);
 
     state.daily = parseCSV(dailyText);
-    state.test2025 = parseCSV(testText);
+    state.testRows = parseCSV(testText);
     state.forecast = parseCSV(forecastText);
+    state.summary = summaryJson;
 
     state.daily.forEach((r, idx) => {
       r._idx = idx;
       state.dailyMap.set(r.date, r);
     });
-    state.test2025.forEach((r) => state.testMap.set(r.date, r));
+    state.testRows.forEach((r) => state.testMap.set(r.date, r));
     state.forecast.forEach((r) => state.forecastMap.set(r.date, r));
 
     const lastDaily = state.daily[state.daily.length - 1];
@@ -263,18 +194,19 @@ async function initApp() {
     state.minHistDate = state.daily[0].date;
     state.maxForecastDate = state.forecast[state.forecast.length - 1].date;
 
+    const sel = state.summary.selected_model;
     document.getElementById("dataRangeSubtitle").textContent =
-      `BTC/USD • Data hingga ${fmtDateLong(state.lastActualDate)}`;
+      `BTC/USD • ${sel.label} • Data ${state.summary.dataset.start_date} s/d ${state.summary.dataset.end_date}`;
 
     const dateInput = document.getElementById("forecastDateInput");
     dateInput.min = state.minHistDate;
     dateInput.max = state.maxForecastDate;
-    const defaultSel = state.forecastMap.has("2026-01-25") ? "2026-01-25" : addDays(state.lastActualDate, 1);
+    const defaultSel = state.forecastMap.has("2026-01-01") ? "2026-01-01" : addDays(state.lastActualDate, 1);
     state.selectedDate = defaultSel;
     dateInput.value = defaultSel;
 
     document.getElementById("forecastLimitInfo").textContent =
-      `Pilih tanggal mana saja (${state.minHistDate} s/d ${state.maxForecastDate}). Data fakta tersedia hingga ${state.lastActualDate}.`;
+      `Pilih tanggal historis (${state.minHistDate} s/d ${state.lastActualDate}) atau proyeksi (${state.summary.split.forecast_start} s/d ${state.maxForecastDate}).`;
 
     banner.classList.add("hidden");
 
@@ -305,7 +237,7 @@ function setupEvents() {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
 
-  // Menu 1: Pilihan rentang grafik overview (7D / 30D / 90D / 1Y)
+  // Menu 1: Pilihan rentang grafik overview
   document.querySelectorAll("#overviewRangeGroup .chip-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       document.querySelectorAll("#overviewRangeGroup .chip-btn").forEach((b) => b.classList.remove("active"));
@@ -362,7 +294,44 @@ function setupEvents() {
     });
   });
 
-  // Menu 3: Filter tabel evaluasi
+  // Menu 3: Toggle skema evaluasi, view split, ACF/PACF, kandidat, filter tabel
+  document.querySelectorAll("#evalSchemeGroup .chip-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#evalSchemeGroup .chip-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.evalScheme = btn.dataset.scheme;
+      renderEvalComparisonTable();
+      renderEvalClassificationAndResid();
+    });
+  });
+
+  document.querySelectorAll("#splitViewGroup .chip-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#splitViewGroup .chip-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.splitView = btn.dataset.view;
+      renderEvalSplitChart();
+    });
+  });
+
+  document.querySelectorAll("#acfToggleGroup .chip-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#acfToggleGroup .chip-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.acfSeries = btn.dataset.series;
+      renderAcfPacfChart();
+    });
+  });
+
+  document.querySelectorAll("#candFamilyGroup .chip-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#candFamilyGroup .chip-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.candFamily = btn.dataset.family;
+      renderCandidateTable();
+    });
+  });
+
   document.getElementById("evalSearchInput").addEventListener("input", (e) => {
     state.evalSearch = e.target.value.trim();
     renderEvalDetailTable();
@@ -379,8 +348,14 @@ function setupEvents() {
 
 // ---------------- MENU 1: DASHBOARD UTAMA ----------------
 function renderOverviewMenu() {
-  const futureList = state.forecast.filter((r) => r.type === "future_projection");
-  const nextDay = futureList[0];
+  const s = state.summary;
+  const sel = s.selected_model;
+  const bestModel = s.models[sel.key];
+  const mBest = bestModel.metrics_rolling;
+  const mArima = s.models.arima.metrics_rolling;
+  const mSarima = s.models.sarima.metrics_rolling;
+  const mNaive = s.models.naive.metrics_rolling;
+  const nextDay = state.forecast[0];
 
   // KPI 1: Harga Terakhir
   document.getElementById("kpiLatestPrice").textContent = fmtUSD(state.lastActualClose, 2);
@@ -408,48 +383,44 @@ function renderOverviewMenu() {
     }
   }
 
-  // Metrik uji Nov-Des 2025 (Ensemble & Baseline)
-  const yTrue = state.test2025.map((r) => r.actual_close);
-  const yWf = state.test2025.map((r) => r.pred_close);
-  const yBase = state.test2025.map((r) => r.base_close);
-  const low90 = state.test2025.map((r) => r.low90);
-  const high90 = state.test2025.map((r) => r.high90);
+  // KPI 4: MAPE Uji Model Terbaik
+  document.getElementById("kpiTestMape").textContent = fmtPct(mBest.mape);
+  document.getElementById("kpiBaselineMape").textContent =
+    `${sel.label} • Baseline: ${fmtPct(mNaive.mape)}`;
 
-  const regWf = calcRegressionMetrics(yTrue, yWf, low90, high90);
-  const regBase = calcRegressionMetrics(yTrue, yBase);
-  const cls = calcClassificationMetrics(state.test2025);
-
-  // KPI 4: MAPE Uji & Baseline
-  document.getElementById("kpiTestMape").textContent = fmtPct(regWf.mape);
-  document.getElementById("kpiBaselineMape").textContent = `Baseline: ${fmtPct(regBase.mape)}`;
-
-  // Ringkasan Proyeksi (Samping Kanan)
-  if (futureList[6]) {
-    document.getElementById("sumProj7d").textContent = fmtUSD(futureList[6].pred_close, 2);
-  }
-  if (futureList[29]) {
-    document.getElementById("sumProj30d").textContent = fmtUSD(futureList[29].pred_close, 2);
-  }
-  if (futureList[89]) {
-    document.getElementById("sumProj90d").textContent = fmtUSD(futureList[89].pred_close, 2);
-  }
+  // Ringkasan Proyeksi Samping Kanan
+  document.getElementById("summaryModelLabel").textContent = `Model terpilih: ${sel.label}`;
+  if (state.forecast[6]) document.getElementById("sumProj7d").textContent = fmtUSD(state.forecast[6].pred_close, 2);
+  if (state.forecast[29]) document.getElementById("sumProj30d").textContent = fmtUSD(state.forecast[29].pred_close, 2);
+  if (state.forecast[89]) document.getElementById("sumProj90d").textContent = fmtUSD(state.forecast[89].pred_close, 2);
+  if (state.forecast[364]) document.getElementById("sumProj365d").textContent = fmtUSD(state.forecast[364].pred_close, 2);
   if (nextDay) {
     document.getElementById("sumInterval1d").textContent =
       `${fmtUSD(nextDay.low90)} – ${fmtUSD(nextDay.high90)}`;
   }
 
   // Baris 3 Kiri: Evaluasi Model Ringkas
-  document.getElementById("miniMapeEnsemble").textContent = fmtPct(regWf.mape);
-  document.getElementById("miniMapeBaseline").textContent = fmtPct(regBase.mape);
-  document.getElementById("kpiTestR2").textContent = regWf.r2.toFixed(4);
-  document.getElementById("kpiTestF1").textContent = fmtPct(cls.f1W);
+  document.getElementById("miniModelBadge").textContent = `Terbaik: ${sel.label}`;
+  document.getElementById("miniSarimaName").textContent = s.models.sarima.label;
+  document.getElementById("miniArimaName").textContent = s.models.arima.label;
+  document.getElementById("miniMapeSarima").textContent = fmtPct(mSarima.mape);
+  document.getElementById("miniMapeArima").textContent = fmtPct(mArima.mape);
+  document.getElementById("miniMapeBaseline").textContent = fmtPct(mNaive.mape);
+  document.getElementById("kpiTestMae").textContent = fmtUSD(mBest.mae);
+  document.getElementById("kpiTestRmse").textContent = fmtUSD(mBest.rmse);
 
   // Baris 3 Kanan: Catatan Forecasting Dinamis
+  document.getElementById("overviewPeriodText").textContent =
+    `Train: ${fmtDateShort(s.split.train_start)} – ${fmtDateShort(s.split.train_end)} • Test: ${fmtDateShort(s.split.test_start)} – ${fmtDateShort(s.split.test_end)}`;
+
+  const noteBox = document.getElementById("forecastNoteBox");
   const noteEl = document.getElementById("forecastNoteText");
-  if (regWf.mape > regBase.mape) {
-    noteEl.textContent = "Model belum mengungguli baseline.";
+  if (sel.beats_naive_rolling) {
+    noteBox.classList.add("success");
+    noteEl.textContent = `${sel.label} mengungguli ARIMA dan Naive Baseline pada evaluasi rolling (${fmtPct(mBest.mape)} vs ${fmtPct(mNaive.mape)}) serta static (${fmtPct(bestModel.metrics_static.mape)} vs ${fmtPct(s.models.naive.metrics_static.mape)}).`;
   } else {
-    noteEl.textContent = "Model mengungguli naive baseline.";
+    noteBox.classList.remove("success");
+    noteEl.textContent = `${sel.label} mencatat MAPE ${fmtPct(mBest.mape)} pada pengujian Nov 2024 – Des 2025 (Naive Baseline: ${fmtPct(mNaive.mape)}).`;
   }
 
   renderOverviewTrendChart();
@@ -459,113 +430,156 @@ function renderOverviewTrendChart() {
   const ctx = document.getElementById("overviewTrendChart");
   if (state.charts.overviewTrend) state.charts.overviewTrend.destroy();
 
-  const histDays = Number(state.overviewRange) || 90;
-  // Proporsi proyeksi ke depan agar grafik seimbang dan mudah dibaca
-  const futDays = histDays <= 7 ? 7 : histDays <= 30 ? 14 : histDays <= 90 ? 30 : 90;
+  const titleEl = document.getElementById("overviewChartTitle");
+  const legendEl = document.getElementById("overviewChartLegend");
+  const range = state.overviewRange;
 
-  const histSlice = state.daily.slice(-histDays);
-  const futureList = state.forecast.filter((r) => r.type === "future_projection");
-  const futSlice = futureList.slice(0, futDays);
+  let labels = [];
+  let datasets = [];
+  let markerOpt = { index: null, label: "" };
 
-  const rawDates = [...histSlice.map((r) => r.date), ...futSlice.map((r) => r.date)];
-  const labels = rawDates.map(fmtChartLabel);
-  const splitIndex = histSlice.length - 1;
+  if (range === "split") {
+    titleEl.textContent = "Pembagian Data Training & Testing (2020–2025)";
+    const trainEnd = state.summary.split.train_end;
+    const sampled = state.daily.filter((_, idx) => idx % 2 === 0 || idx === state.daily.length - 1 || state.daily[idx].date === trainEnd);
+    labels = sampled.map((r) => fmtDateShort(r.date));
+    const splitIdx = sampled.findIndex((r) => r.date >= state.summary.split.test_start);
+    markerOpt = { index: splitIdx, label: "Awal Testing" };
 
-  const actualData = [...histSlice.map((r) => r.close), ...futSlice.map(() => null)];
-  const padNulls = Array(Math.max(histSlice.length - 1, 0)).fill(null);
+    datasets = [
+      {
+        label: "Data Training (Jan 2020 – Okt 2024)",
+        data: sampled.map((r) => (r.date <= trainEnd ? r.close : null)),
+        borderColor: "#64748B",
+        borderWidth: 2,
+        pointRadius: 0,
+        tension: 0.12,
+      },
+      {
+        label: "Data Testing Aktual (Nov 2024 – Des 2025)",
+        data: sampled.map((r) => (r.date >= trainEnd ? r.close : null)),
+        borderColor: "#00897B",
+        borderWidth: 2.2,
+        pointRadius: 0,
+        tension: 0.12,
+      },
+      {
+        label: `Prediksi ${state.summary.selected_model.label}`,
+        data: sampled.map((r) => (state.testMap.has(r.date) ? state.testMap.get(r.date).pred_close : null)),
+        borderColor: "#E67E22",
+        borderWidth: 1.8,
+        borderDash: [4, 4],
+        pointRadius: 0,
+        tension: 0.12,
+      },
+    ];
+    legendEl.innerHTML = `
+      <span class="legend-item"><span class="legend-line solid-slate"></span> Training (2020–Okt 2024)</span>
+      <span class="legend-item"><span class="legend-line solid-teal"></span> Testing Aktual</span>
+      <span class="legend-item"><span class="legend-line dotted-orange"></span> Prediksi Model</span>
+    `;
+  } else if (range === "test") {
+    titleEl.textContent = "Aktual vs Prediksi SARIMA & ARIMA (Nov 2024 – Des 2025)";
+    labels = state.testRows.map((r) => fmtDateShort(r.date));
+    datasets = [
+      {
+        label: "Aktual (USD)",
+        data: state.testRows.map((r) => r.actual_close),
+        borderColor: "#00897B",
+        borderWidth: 2.3,
+        pointRadius: 0,
+        tension: 0.15,
+      },
+      {
+        label: state.summary.models.sarima.label,
+        data: state.testRows.map((r) => r.sarima_pred),
+        borderColor: "#E67E22",
+        borderWidth: 1.9,
+        borderDash: [4, 3],
+        pointRadius: 0,
+        tension: 0.15,
+      },
+      {
+        label: state.summary.models.arima.label,
+        data: state.testRows.map((r) => r.arima_pred),
+        borderColor: "#0F172A",
+        borderWidth: 1.6,
+        borderDash: [2, 3],
+        pointRadius: 0,
+        tension: 0.15,
+      },
+    ];
+    legendEl.innerHTML = `
+      <span class="legend-item"><span class="legend-line solid-teal"></span> Aktual</span>
+      <span class="legend-item"><span class="legend-line dotted-orange"></span> ${state.summary.models.sarima.label}</span>
+      <span class="legend-item"><span class="legend-line dashed-navy"></span> ${state.summary.models.arima.label}</span>
+    `;
+  } else {
+    titleEl.textContent = "Harga Historis & Proyeksi";
+    const histDays = Number(range) || 90;
+    const futDays = histDays <= 30 ? 14 : histDays <= 90 ? 30 : 90;
+    const histSlice = state.daily.slice(-histDays);
+    const futSlice = state.forecast.slice(0, futDays);
 
-  const predData = [...padNulls, state.lastActualClose, ...futSlice.map((r) => r.pred_close)];
-  const lowData = [...padNulls, state.lastActualClose, ...futSlice.map((r) => r.low90)];
-  const highData = [...padNulls, state.lastActualClose, ...futSlice.map((r) => r.high90)];
+    labels = [...histSlice.map((r) => r.date), ...futSlice.map((r) => r.date)].map(fmtDateShort);
+    markerOpt = { index: histSlice.length - 1, label: "Data terakhir" };
+
+    const actualData = [...histSlice.map((r) => r.close), ...futSlice.map(() => null)];
+    const padNulls = Array(Math.max(histSlice.length - 1, 0)).fill(null);
+    const predData = [...padNulls, state.lastActualClose, ...futSlice.map((r) => r.pred_close)];
+    const lowData = [...padNulls, state.lastActualClose, ...futSlice.map((r) => r.low90)];
+    const highData = [...padNulls, state.lastActualClose, ...futSlice.map((r) => r.high90)];
+
+    datasets = [
+      { label: "Batas Atas 90%", data: highData, borderColor: "transparent", pointRadius: 0, fill: false, tension: 0.15 },
+      { label: "Interval 90%", data: lowData, borderColor: "transparent", backgroundColor: "rgba(242, 153, 74, 0.22)", pointRadius: 0, fill: "-1", tension: 0.15 },
+      { label: "Aktual", data: actualData, borderColor: "#00897B", borderWidth: 2.3, pointRadius: 0, tension: 0.15 },
+      { label: "Prediksi", data: predData, borderColor: "#E67E22", borderWidth: 2.4, borderDash: [3, 5], pointRadius: 0, tension: 0.15 },
+    ];
+    legendEl.innerHTML = `
+      <span class="legend-item"><span class="legend-line solid-teal"></span> Aktual</span>
+      <span class="legend-item"><span class="legend-line dotted-orange"></span> Prediksi (${state.summary.selected_model.label})</span>
+      <span class="legend-item"><span class="legend-box orange-band"></span> Interval 90%</span>
+    `;
+  }
 
   state.charts.overviewTrend = new Chart(ctx, {
     type: "line",
-    data: {
-      labels,
-      datasets: [
-        {
-          label: "Batas Atas 90%",
-          data: highData,
-          borderColor: "transparent",
-          pointRadius: 0,
-          fill: false,
-          tension: 0.15,
-        },
-        {
-          label: "Interval 90%",
-          data: lowData,
-          borderColor: "transparent",
-          backgroundColor: "rgba(242, 153, 74, 0.22)",
-          pointRadius: 0,
-          fill: "-1",
-          tension: 0.15,
-        },
-        {
-          label: "Aktual",
-          data: actualData,
-          borderColor: "#00897B",
-          borderWidth: 2.3,
-          pointRadius: 0,
-          tension: 0.15,
-        },
-        {
-          label: "Prediksi",
-          data: predData,
-          borderColor: "#E67E22",
-          borderWidth: 2.5,
-          borderDash: [3, 5],
-          pointRadius: 0,
-          tension: 0.15,
-        },
-      ],
-    },
+    data: { labels, datasets },
     options: {
       responsive: true,
       maintainAspectRatio: false,
-      layout: {
-        padding: { top: 24 },
-      },
+      layout: { padding: { top: 24 } },
       interaction: { mode: "index", intersect: false },
       plugins: {
-        legend: { display: false }, // Menggunakan legend kustom di bawah grafik
-        lastDataLine: { index: splitIndex },
+        legend: { display: false },
+        verticalMarker: markerOpt,
         tooltip: {
           callbacks: {
             label: (c) => {
               if (c.dataset.label === "Batas Atas 90%") return null;
               if (c.dataset.label === "Interval 90%") {
-                const lo = lowData[c.dataIndex];
-                const hi = highData[c.dataIndex];
+                const lo = datasets[1].data[c.dataIndex];
+                const hi = datasets[0].data[c.dataIndex];
                 if (lo === null || hi === null) return null;
                 return `Interval 90%: ${fmtUSD(lo)} – ${fmtUSD(hi)}`;
               }
+              if (c.parsed.y === null) return null;
               return `${c.dataset.label}: ${fmtUSD(c.parsed.y, 2)}`;
             },
           },
         },
       },
       scales: {
-        x: {
-          grid: { display: false },
-          ticks: { maxTicksLimit: 9, font: { size: 11 }, color: "#475569" },
-        },
+        x: { grid: { display: false }, ticks: { maxTicksLimit: 9, font: { size: 11 }, color: "#475569" } },
         y: {
-          title: {
-            display: true,
-            text: "Harga (USD)",
-            color: "#334155",
-            font: { size: 12, weight: "600" },
-          },
+          title: { display: true, text: "Harga (USD)", color: "#334155", font: { size: 12, weight: "600" } },
           grid: { color: "#E2E8F0" },
-          ticks: {
-            font: { size: 11 },
-            color: "#475569",
-            callback: (val) => "$" + Number(val).toLocaleString("en-US"),
-          },
+          ticks: { font: { size: 11 }, color: "#475569", callback: (val) => "$" + Number(val).toLocaleString("en-US") },
         },
       },
     },
-    plugins: [lastDataLinePlugin],
+    plugins: [verticalMarkerPlugin],
   });
 }
 
@@ -582,33 +596,34 @@ function renderInteractiveForecast() {
   const dailyRow = state.dailyMap.get(dateStr);
   const testRow = state.testMap.get(dateStr);
   const fcRow = state.forecastMap.get(dateStr);
+  const selLabel = state.summary.selected_model.label;
 
-  // KASUS 1: Tanggal uji Nov–Des 2025
+  // KASUS 1: Tanggal berada di periode testing (1 Nov 2024 – 31 Des 2025)
   if (testRow) {
     const v = getVerdict(testRow.ape_pct);
-    titleEl.textContent = `Evaluasi Tanggal Uji: ${dateStr}`;
-    descEl.textContent = "Tanggal ini sudah berlalu (Data Uji Nov–Des 2025). Menampilkan perbandingan Prediksi vs Fakta Aktual.";
+    titleEl.textContent = `Evaluasi Tanggal Uji: ${fmtDateLong(dateStr)}`;
+    descEl.textContent = `Data Testing (Nov 2024 – Des 2025). Menampilkan perbandingan ${selLabel} & ${state.summary.models.arima.label} terhadap fakta aktual.`;
     badgeEl.className = `status-badge ${v.cls}`;
     badgeEl.textContent = `${v.label} (APE ${testRow.ape_pct.toFixed(2)}%)`;
 
     gridEl.innerHTML = `
       <div class="res-box primary">
-        <span>Harga Prediksi Model</span>
+        <span>Prediksi ${selLabel}</span>
         <strong>${fmtUSD(testRow.pred_close, 2)}</strong>
         <small>Return Prediksi: ${fmtPct(testRow.pred_ret_pct, true)}</small>
       </div>
       <div class="res-box">
-        <span>Harga Aktual (Fakta Lapangan)</span>
+        <span>Harga Aktual (Fakta)</span>
         <strong>${fmtUSD(testRow.actual_close, 2)}</strong>
         <small>Return Aktual: ${fmtPct(testRow.actual_ret_pct, true)}</small>
       </div>
       <div class="res-box">
-        <span>Selisih ($ &amp; %)</span>
-        <strong>${fmtSignedUSD(testRow.diff_usd)}</strong>
-        <small>Error Absolut (APE): ${testRow.ape_pct.toFixed(2)}%</small>
+        <span>Pembanding ${state.summary.models.arima.label}</span>
+        <strong>${fmtUSD(testRow.arima_pred, 2)}</strong>
+        <small>Selisih Best: ${fmtSignedUSD(testRow.diff_usd)}</small>
       </div>
       <div class="res-box">
-        <span>Ketepatan Arah &amp; Interval 90%</span>
+        <span>Arah Harian &amp; Interval 90%</span>
         <strong>${testRow.dir_match ? "Arah Tepat" : "Arah Berlawanan"}</strong>
         <small>${fmtUSD(testRow.low90)} – ${fmtUSD(testRow.high90)}</small>
       </div>
@@ -617,58 +632,16 @@ function renderInteractiveForecast() {
     return;
   }
 
-  // KASUS 2: Tanggal historis 2026 dengan prediksi walk-forward
-  if (dailyRow && fcRow) {
-    const prevIdx = dailyRow._idx - 1;
-    const prevClose = prevIdx >= 0 ? state.daily[prevIdx].close : fcRow.base_close;
-    const actualRetPct = ((dailyRow.close - prevClose) / prevClose) * 100;
-    const diffUsd = fcRow.pred_close - dailyRow.close;
-    const ape = (Math.abs(diffUsd) / dailyRow.close) * 100;
-    const dirMatch = (fcRow.pred_ret_pct >= 0 && actualRetPct >= 0) || (fcRow.pred_ret_pct < 0 && actualRetPct < 0);
-    const v = getVerdict(ape);
-
-    titleEl.textContent = `Validasi Tanggal Historis: ${dateStr}`;
-    descEl.textContent = "Tanggal ini sudah berlalu. Menampilkan perbandingan Prediksi Walk-Forward vs Fakta Aktual dari dataset Kaggle.";
-    badgeEl.className = `status-badge ${v.cls}`;
-    badgeEl.textContent = `${v.label} (APE ${ape.toFixed(2)}%)`;
-
-    gridEl.innerHTML = `
-      <div class="res-box primary">
-        <span>Harga Prediksi Walk-Forward</span>
-        <strong>${fmtUSD(fcRow.pred_close, 2)}</strong>
-        <small>Return Prediksi: ${fmtPct(fcRow.pred_ret_pct, true)}</small>
-      </div>
-      <div class="res-box">
-        <span>Harga Aktual (Fakta Lapangan)</span>
-        <strong>${fmtUSD(dailyRow.close, 2)}</strong>
-        <small>Return Aktual: ${fmtPct(actualRetPct, true)}</small>
-      </div>
-      <div class="res-box">
-        <span>Selisih ($ &amp; %)</span>
-        <strong>${fmtSignedUSD(diffUsd)}</strong>
-        <small>Error Absolut (APE): ${ape.toFixed(2)}%</small>
-      </div>
-      <div class="res-box">
-        <span>Ketepatan Arah &amp; Interval 90%</span>
-        <strong>${dirMatch ? "Arah Tepat" : "Arah Berlawanan"}</strong>
-        <small>${fmtUSD(fcRow.low90)} – ${fmtUSD(fcRow.high90)}</small>
-      </div>
-    `;
-    renderInteractiveChartPast(dateStr);
-    return;
-  }
-
-  // KASUS 3: Tanggal historis sebelum Nov 2025
+  // KASUS 2: Tanggal berada di periode training (1 Jan 2020 – 31 Okt 2024)
   if (dailyRow) {
     const prevIdx = dailyRow._idx - 1;
     const prevClose = prevIdx >= 0 ? state.daily[prevIdx].close : dailyRow.open;
     const retPct = ((dailyRow.close - prevClose) / prevClose) * 100;
-    const phase = dateStr >= "2025-01-01" ? "Data Latih (Jan–Okt 2025)" : "Data Historis Pra-Latih";
 
-    titleEl.textContent = `Catatan Historis: ${dateStr}`;
-    descEl.textContent = `Tanggal ini termasuk kelompok ${phase}. Menampilkan fakta harga aktual pada hari tersebut.`;
+    titleEl.textContent = `Catatan Data Training: ${fmtDateLong(dateStr)}`;
+    descEl.textContent = "Tanggal ini digunakan sebagai data latih (1 Jan 2020 – 31 Okt 2024) untuk identifikasi parameter dan pelatihan model.";
     badgeEl.className = "status-badge neutral";
-    badgeEl.textContent = phase;
+    badgeEl.textContent = "Data Training";
 
     gridEl.innerHTML = `
       <div class="res-box primary">
@@ -688,52 +661,50 @@ function renderInteractiveForecast() {
       </div>
       <div class="res-box">
         <span>Status Evaluasi</span>
-        <strong>Data Historis</strong>
-        <small>Pilih ≥ 2025-11-01 untuk uji prediksi</small>
+        <strong>Periode Training</strong>
+        <small>Pilih ≥ 2024-11-01 untuk uji prediksi</small>
       </div>
     `;
     renderInteractiveChartPast(dateStr);
     return;
   }
 
-  // KASUS 4: Tanggal masa mendatang (proyeksi)
+  // KASUS 3: Tanggal masa mendatang (2026-01-01 s/d 2030-12-31)
   if (fcRow) {
     const diffFromLast = fcRow.pred_close - state.lastActualClose;
     const pctFromLast = (diffFromLast / state.lastActualClose) * 100;
-
     const prev30Idx = Math.max(0, state.daily.length - 31);
     const prev30Close = state.daily[prev30Idx].close;
     const trend30Pct = ((state.lastActualClose - prev30Close) / prev30Close) * 100;
-
     const daysAhead = Math.round(
       (new Date(dateStr + "T00:00:00Z") - new Date(state.lastActualDate + "T00:00:00Z")) / 86400000
     );
 
-    titleEl.textContent = `Proyeksi Harga Masa Depan: ${dateStr}`;
-    descEl.textContent = `Tanggal ini belum terjadi (+${daysAhead} hari setelah data aktual terakhir ${state.lastActualDate}), sehingga belum ada perbandingan fakta aktual.`;
+    titleEl.textContent = `Proyeksi Masa Depan: ${fmtDateLong(dateStr)}`;
+    descEl.textContent = `Proyeksi +${daysAhead} hari setelah penutupan terakhir (${state.lastActualDate}) menggunakan ${selLabel}.`;
     badgeEl.className = "status-badge warn";
     badgeEl.textContent = `Proyeksi +${daysAhead} Hari`;
 
     gridEl.innerHTML = `
       <div class="res-box future">
-        <span>Proyeksi Harga (${dateStr})</span>
+        <span>Proyeksi ${selLabel}</span>
         <strong>${fmtUSD(fcRow.pred_close, 2)}</strong>
-        <small>Estimasi perubahan harian: ${fmtPct(fcRow.pred_ret_pct, true)}</small>
+        <small>Perubahan harian: ${fmtPct(fcRow.pred_ret_pct, true)}</small>
       </div>
       <div class="res-box">
-        <span>Dibandingkan Close Terakhir</span>
-        <strong>${fmtSignedUSD(diffFromLast)} (${fmtPct(pctFromLast, true)})</strong>
-        <small>Close ${state.lastActualDate}: ${fmtUSD(state.lastActualClose, 2)}</small>
+        <span>Dibandingkan Close ${state.lastActualDate}</span>
+        <strong>${fmtSignedUSD(diffFromLast)}</strong>
+        <small>Kumulatif: ${fmtPct(pctFromLast, true)}</small>
       </div>
       <div class="res-box">
-        <span>Rentang Ketidakpastian (90%)</span>
+        <span>Rentang Prediksi (90%)</span>
         <strong>${fmtUSD(fcRow.low90)} – ${fmtUSD(fcRow.high90)}</strong>
-        <small>Melebar seiring horizon waktu (√h)</small>
+        <small>Pembanding ARIMA: ${fmtUSD(fcRow.arima_pred, 2)}</small>
       </div>
       <div class="res-box">
-        <span>Tren 30 Hari Sebelumnya</span>
+        <span>Tren 30 Hari Terakhir</span>
         <strong>${fmtPct(trend30Pct, true)}</strong>
-        <small>Dari ${fmtUSD(prev30Close)} → ${fmtUSD(state.lastActualClose)}</small>
+        <small>${fmtUSD(prev30Close)} → ${fmtUSD(state.lastActualClose)}</small>
       </div>
     `;
     renderInteractiveChartFuture(dateStr, horizonDays);
@@ -746,24 +717,17 @@ function renderInteractiveChartPast(centerDate) {
 
   const row = state.dailyMap.get(centerDate);
   const idx = row ? row._idx : state.daily.length - 1;
-  const start = Math.max(0, idx - 25);
-  const end = Math.min(state.daily.length, idx + 26);
+  const start = Math.max(0, idx - 30);
+  const end = Math.min(state.daily.length, idx + 31);
   const slice = state.daily.slice(start, end);
 
   const labels = slice.map((r) => r.date);
-  const actuals = slice.map((r) => r.close);
-  const preds = slice.map((r) => {
-    if (state.testMap.has(r.date)) return state.testMap.get(r.date).pred_close;
-    if (state.forecastMap.has(r.date)) return state.forecastMap.get(r.date).pred_close;
-    return null;
-  });
-
   const pointRadii = slice.map((r) => (r.date === centerDate ? 6 : 0));
 
   const datasets = [
     {
       label: "Harga Aktual (USD)",
-      data: actuals,
+      data: slice.map((r) => r.close),
       borderColor: "#00897B",
       borderWidth: 2.3,
       pointRadius: pointRadii,
@@ -771,15 +735,25 @@ function renderInteractiveChartPast(centerDate) {
       tension: 0.15,
     },
   ];
-  if (preds.some((v) => v !== null)) {
+  const sarimaPts = slice.map((r) => (state.testMap.has(r.date) ? state.testMap.get(r.date).sarima_pred : null));
+  const arimaPts = slice.map((r) => (state.testMap.has(r.date) ? state.testMap.get(r.date).arima_pred : null));
+  if (sarimaPts.some((v) => v !== null)) {
     datasets.push({
-      label: "Prediksi Model (USD)",
-      data: preds,
-      borderColor: "#0F172A",
-      borderWidth: 1.8,
-      borderDash: [5, 4],
+      label: state.summary.models.sarima.label,
+      data: sarimaPts,
+      borderColor: "#E67E22",
+      borderWidth: 1.9,
+      borderDash: [4, 3],
       pointRadius: pointRadii,
-      pointBackgroundColor: "#0F172A",
+      tension: 0.15,
+    });
+    datasets.push({
+      label: state.summary.models.arima.label,
+      data: arimaPts,
+      borderColor: "#0F172A",
+      borderWidth: 1.6,
+      borderDash: [2, 3],
+      pointRadius: 0,
       tension: 0.15,
     });
   }
@@ -793,7 +767,7 @@ function renderInteractiveChartPast(centerDate) {
       interaction: { mode: "index", intersect: false },
       plugins: {
         legend: { position: "top" },
-        tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${fmtUSD(c.parsed.y, 2)}` } },
+        tooltip: { callbacks: { label: (c) => (c.parsed.y === null ? null : `${c.dataset.label}: ${fmtUSD(c.parsed.y, 2)}`) } },
       },
       scales: {
         x: { grid: { display: false }, ticks: { maxTicksLimit: 10 } },
@@ -808,17 +782,17 @@ function renderInteractiveChartFuture(targetDate, horizonDays) {
   if (state.charts.interactive) state.charts.interactive.destroy();
 
   const histTail = state.daily.slice(-60);
-  const futureList = state.forecast.filter((r) => r.type === "future_projection");
-  const targetIdx = futureList.findIndex((r) => r.date === targetDate);
+  const targetIdx = state.forecast.findIndex((r) => r.date === targetDate);
   const count = Math.max(horizonDays, targetIdx >= 0 ? targetIdx + 1 : horizonDays);
-  const futSlice = futureList.slice(0, count);
+  const futSlice = state.forecast.slice(0, count);
 
   const labels = [...histTail.map((r) => r.date), ...futSlice.map((r) => r.date)];
   const splitIndex = histTail.length - 1;
   const histSeries = [...histTail.map((r) => r.close), ...futSlice.map(() => null)];
-
   const padNulls = Array(Math.max(histTail.length - 1, 0)).fill(null);
+
   const predSeries = [...padNulls, state.lastActualClose, ...futSlice.map((r) => r.pred_close)];
+  const arimaSeries = [...padNulls, state.lastActualClose, ...futSlice.map((r) => r.arima_pred)];
   const lowSeries = [...padNulls, state.lastActualClose, ...futSlice.map((r) => r.low90)];
   const highSeries = [...padNulls, state.lastActualClose, ...futSlice.map((r) => r.high90)];
 
@@ -827,39 +801,28 @@ function renderInteractiveChartFuture(targetDate, horizonDays) {
     data: {
       labels,
       datasets: [
+        { label: "Historis 60 Hari Terakhir", data: histSeries, borderColor: "#00897B", borderWidth: 2.2, pointRadius: 0, tension: 0.15 },
+        { label: "Batas Atas Interval 90%", data: highSeries, borderColor: "transparent", pointRadius: 0, fill: false },
         {
-          label: "Historis 60 Hari Terakhir",
-          data: histSeries,
-          borderColor: "#00897B",
-          borderWidth: 2.2,
-          pointRadius: 0,
-          tension: 0.15,
-        },
-        {
-          label: "Batas Atas Interval 90%",
-          data: highSeries,
-          borderColor: "transparent",
-          pointRadius: 0,
-          fill: false,
-        },
-        {
-          label: "Proyeksi Masa Depan",
+          label: `Proyeksi ${state.summary.selected_model.label}`,
           data: predSeries,
           borderColor: "#E67E22",
           borderWidth: 2.4,
-          borderDash: [3, 5],
+          borderDash: [4, 4],
           pointRadius: labels.map((d) => (d === targetDate ? 6 : 0)),
           pointBackgroundColor: "#E11D48",
           tension: 0.15,
         },
         {
-          label: "Batas Bawah Interval 90%",
-          data: lowSeries,
-          borderColor: "transparent",
-          backgroundColor: "rgba(242, 153, 74, 0.22)",
+          label: `Pembanding ${state.summary.models.arima.label}`,
+          data: arimaSeries,
+          borderColor: "#0F172A",
+          borderWidth: 1.5,
+          borderDash: [2, 4],
           pointRadius: 0,
-          fill: "-2",
+          tension: 0.15,
         },
+        { label: "Batas Bawah Interval 90%", data: lowSeries, borderColor: "transparent", backgroundColor: "rgba(242, 153, 74, 0.20)", pointRadius: 0, fill: "-3" },
       ],
     },
     options: {
@@ -868,45 +831,44 @@ function renderInteractiveChartFuture(targetDate, horizonDays) {
       layout: { padding: { top: 24 } },
       interaction: { mode: "index", intersect: false },
       plugins: {
-        legend: {
-          position: "top",
-          labels: { filter: (item) => !item.text.includes("Batas") },
-        },
-        lastDataLine: { index: splitIndex },
-        tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${fmtUSD(c.parsed.y, 2)}` } },
+        legend: { position: "top", labels: { filter: (item) => !item.text.includes("Batas") } },
+        verticalMarker: { index: splitIndex, label: "Data terakhir" },
+        tooltip: { callbacks: { label: (c) => (c.parsed.y === null ? null : `${c.dataset.label}: ${fmtUSD(c.parsed.y, 2)}`) } },
       },
       scales: {
         x: { grid: { display: false }, ticks: { maxTicksLimit: 10 } },
         y: { grid: { color: "#E2E8F0" }, ticks: { callback: (v) => "$" + Number(v).toLocaleString("en-US") } },
       },
     },
-    plugins: [lastDataLinePlugin],
+    plugins: [verticalMarkerPlugin],
   });
 }
 
 function renderMilestoneTable() {
-  const futureList = state.forecast.filter((r) => r.type === "future_projection");
   const steps = [
     { label: "1 Hari (t+1)", idx: 0 },
     { label: "7 Hari (1 Minggu)", idx: 6 },
     { label: "30 Hari (1 Bulan)", idx: 29 },
     { label: "90 Hari (3 Bulan)", idx: 89 },
-    { label: "1 Tahun (365 Hari)", idx: 364 },
+    { label: "1 Tahun", idx: 364 },
     { label: "3 Tahun", idx: 1094 },
-    { label: "5 Tahun", idx: futureList.length - 1 },
+    { label: "5 Tahun", idx: state.forecast.length - 1 },
   ];
 
-  const tbody = document.getElementById("milestoneTableBody");
-  tbody.innerHTML = steps
-    .filter((s) => futureList[s.idx])
+  document.getElementById("milestoneDesc").textContent =
+    `Perbandingan ${state.summary.selected_model.label} (terbaik), ${state.summary.models.arima.label}, dan interval prediksi 90%.`;
+
+  document.getElementById("milestoneTableBody").innerHTML = steps
+    .filter((s) => state.forecast[s.idx])
     .map((s) => {
-      const r = futureList[s.idx];
+      const r = state.forecast[s.idx];
       const chgPct = ((r.pred_close - state.lastActualClose) / state.lastActualClose) * 100;
       return `
         <tr>
           <td><strong>${s.label}</strong></td>
           <td><a class="date-jump" onclick="jumpToForecastDate('${r.date}')">${r.date}</a></td>
           <td><strong>${fmtUSD(r.pred_close, 2)}</strong></td>
+          <td>${fmtUSD(r.arima_pred, 2)}</td>
           <td>${fmtPct(chgPct, true)}</td>
           <td>${fmtUSD(r.low90, 2)}</td>
           <td>${fmtUSD(r.high90, 2)}</td>
@@ -925,87 +887,267 @@ window.jumpToForecastDate = function (dateStr) {
 
 // ---------------- MENU 3: EVALUASI MODEL ----------------
 function renderEvaluationMenu() {
-  const yTrue = state.test2025.map((r) => r.actual_close);
-  const yWf = state.test2025.map((r) => r.pred_close);
-  const ySt = state.test2025.map((r) => r.static_pred);
-  const yNv = state.test2025.map((r) => r.base_close);
-  const low = state.test2025.map((r) => r.low90);
-  const high = state.test2025.map((r) => r.high90);
-
-  const mWf = calcRegressionMetrics(yTrue, yWf, low, high);
-  const mSt = calcRegressionMetrics(yTrue, ySt);
-  const mNv = calcRegressionMetrics(yTrue, yNv);
-
-  document.getElementById("evalRegTableBody").innerHTML = `
-    <tr>
-      <td><strong>Walk-Forward Ensemble</strong></td>
-      <td>${fmtUSD(mWf.mae, 2)}</td>
-      <td>${fmtUSD(mWf.rmse, 2)}</td>
-      <td><strong>${mWf.mape.toFixed(2)}%</strong></td>
-      <td>${mWf.r2.toFixed(4)}</td>
-      <td>${mWf.cov90.toFixed(1)}%</td>
-    </tr>
-    <tr>
-      <td>Static Ensemble (Jan–Okt)</td>
-      <td>${fmtUSD(mSt.mae, 2)}</td>
-      <td>${fmtUSD(mSt.rmse, 2)}</td>
-      <td>${mSt.mape.toFixed(2)}%</td>
-      <td>${mSt.r2.toFixed(4)}</td>
-      <td>—</td>
-    </tr>
-    <tr>
-      <td>Naive Baseline (Harga H-1)</td>
-      <td>${fmtUSD(mNv.mae, 2)}</td>
-      <td>${fmtUSD(mNv.rmse, 2)}</td>
-      <td>${mNv.mape.toFixed(2)}%</td>
-      <td>${mNv.r2.toFixed(4)}</td>
-      <td>—</td>
-    </tr>
-  `;
-
-  const cls = calcClassificationMetrics(state.test2025);
-  document.getElementById("evalClsTableBody").innerHTML = `
-    <tr>
-      <td><strong>Naik (Return ≥ 0)</strong> [${cls.naik.support}h]</td>
-      <td>—</td>
-      <td>${cls.naik.precision.toFixed(2)}%</td>
-      <td>${cls.naik.recall.toFixed(2)}%</td>
-      <td>${cls.naik.f1.toFixed(2)}%</td>
-    </tr>
-    <tr>
-      <td><strong>Turun (Return &lt; 0)</strong> [${cls.turun.support}h]</td>
-      <td>—</td>
-      <td>${cls.turun.precision.toFixed(2)}%</td>
-      <td>${cls.turun.recall.toFixed(2)}%</td>
-      <td>${cls.turun.f1.toFixed(2)}%</td>
-    </tr>
-    <tr>
-      <td><strong>Rata-Rata Tertimbang</strong></td>
-      <td><strong>${cls.accuracy.toFixed(2)}%</strong></td>
-      <td><strong>${cls.precW.toFixed(2)}%</strong></td>
-      <td><strong>${cls.recW.toFixed(2)}%</strong></td>
-      <td><strong>${cls.f1W.toFixed(2)}%</strong></td>
-    </tr>
-  `;
-
-  document.getElementById("confusionMatrixGrid").innerHTML = `
-    <div class="cm-cell ok"><span>True Negative (Turun → Turun)</span><strong>${cls.cm.tn} hari</strong></div>
-    <div class="cm-cell bad"><span>False Positive (Turun → Naik)</span><strong>${cls.cm.fp} hari</strong></div>
-    <div class="cm-cell warn"><span>False Negative (Naik → Turun)</span><strong>${cls.cm.fn} hari</strong></div>
-    <div class="cm-cell ok"><span>True Positive (Naik → Naik)</span><strong>${cls.cm.tp} hari</strong></div>
-  `;
-
+  renderModelInfoList();
+  renderEvalComparisonTable();
+  renderEvalSplitChart();
+  renderAdfAndSeasonality();
+  renderAcfPacfChart();
+  renderCandidateTable();
+  renderEvalClassificationAndResid();
   renderEvalErrorChart();
   renderEvalDetailTable();
+}
+
+function renderModelInfoList() {
+  const s = state.summary;
+  const dq = s.dataset;
+  const sp = s.split;
+  const sel = s.selected_model;
+  const bestParams = Object.entries(s.models[sel.key].params)
+    .map(([k, v]) => `${k}=${v}`)
+    .join(", ");
+
+  document.getElementById("modelInfoList").innerHTML = `
+    <div class="kv-row"><span>Sumber Data</span><strong>${dq.source}</strong></div>
+    <div class="kv-row"><span>Rentang Dataset</span><strong>${dq.start_date} s/d ${dq.end_date} (${dq.total_rows.toLocaleString("id-ID")} hari)</strong></div>
+    <div class="kv-row"><span>Kualitas Data</span><strong>Duplikat: ${dq.duplicate_dates_removed} • Missing awal: ${dq.missing_values_total_before} • Sisa: ${dq.missing_values_after}</strong></div>
+    <div class="kv-row"><span>Periode Training</span><strong>${sp.train_start} s/d ${sp.train_end} (${sp.train_days} hari / ${sp.train_pct}%)</strong></div>
+    <div class="kv-row"><span>Periode Testing</span><strong>${sp.test_start} s/d ${sp.test_end} (${sp.test_days} hari / ${sp.test_pct}%)</strong></div>
+    <div class="kv-row"><span>Model Terbaik</span><strong>${sel.label}</strong></div>
+    <div class="kv-row"><span>Parameter Terestimasi</span><strong>${bestParams}</strong></div>
+    <div class="kv-row"><span>Orde Differencing</span><strong>d=${s.stationarity.chosen_d} (ADF raw p=${s.stationarity.tests[0].p_value_display} → diff p=${s.stationarity.tests[s.stationarity.tests.length - 1].p_value_display})</strong></div>
+  `;
+}
+
+function renderEvalComparisonTable() {
+  const s = state.summary;
+  const metricKey = state.evalScheme === "rolling" ? "metrics_rolling" : "metrics_static";
+  const rows = [
+    { key: "sarima", label: s.models.sarima.label, m: s.models.sarima[metricKey], d: s.models.sarima.diagnostics },
+    { key: "arima", label: s.models.arima.label, m: s.models.arima[metricKey], d: s.models.arima.diagnostics },
+    { key: "naive", label: s.models.naive.label, m: s.models.naive[metricKey], d: null },
+  ];
+
+  document.getElementById("evalRegTableBody").innerHTML = rows
+    .map((r) => {
+      const isWinner = r.key === s.selected_model.key;
+      return `
+        <tr class="${isWinner ? "row-best" : ""}">
+          <td><strong>${r.label}</strong> ${isWinner ? '<span class="status-badge ok" style="margin-left:4px;">Terbaik</span>' : ""}</td>
+          <td>${fmtUSD(r.m.mae, 2)}</td>
+          <td>${fmtUSD(r.m.rmse, 2)}</td>
+          <td><strong>${fmtPct(r.m.mape)}</strong></td>
+          <td>${r.m.r2.toFixed(4)}</td>
+          <td>${r.d ? r.d.aic.toFixed(2) : "—"}</td>
+          <td>${r.d ? r.d.bic.toFixed(2) : "—"}</td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  document.getElementById("evalSelectionRationale").innerHTML =
+    `<strong>Kriteria Pemilihan:</strong> ${s.selected_model.selection_criterion}.` +
+    (s.selected_model.seasonal_note ? ` ${s.selected_model.seasonal_note}` : "");
+}
+
+function renderEvalSplitChart() {
+  const ctx = document.getElementById("evalSplitChart");
+  if (state.charts.evalSplit) state.charts.evalSplit.destroy();
+
+  const view = state.splitView;
+  let labels = [];
+  let datasets = [];
+  let markerOpt = { index: null, label: "" };
+
+  if (view === "full") {
+    const trainEnd = state.summary.split.train_end;
+    const sampled = state.daily.filter((_, idx) => idx % 2 === 0 || idx === state.daily.length - 1 || state.daily[idx].date === trainEnd);
+    labels = sampled.map((r) => fmtDateShort(r.date));
+    const splitIdx = sampled.findIndex((r) => r.date >= state.summary.split.test_start);
+    markerOpt = { index: splitIdx, label: "Batas Split" };
+    datasets = [
+      { label: "Training (Jan 2020 – Okt 2024)", data: sampled.map((r) => (r.date <= trainEnd ? r.close : null)), borderColor: "#64748B", borderWidth: 2, pointRadius: 0 },
+      { label: "Testing Aktual (Nov 2024 – Des 2025)", data: sampled.map((r) => (r.date >= trainEnd ? r.close : null)), borderColor: "#00897B", borderWidth: 2.2, pointRadius: 0 },
+      { label: `${state.summary.models.sarima.label} (Rolling)`, data: sampled.map((r) => (state.testMap.has(r.date) ? state.testMap.get(r.date).sarima_pred : null)), borderColor: "#E67E22", borderWidth: 1.7, borderDash: [4, 3], pointRadius: 0 },
+    ];
+  } else {
+    const isStatic = view === "test_static";
+    labels = state.testRows.map((r) => fmtDateShort(r.date));
+    datasets = [
+      { label: "Aktual (Nov 2024 – Des 2025)", data: state.testRows.map((r) => r.actual_close), borderColor: "#00897B", borderWidth: 2.3, pointRadius: 0 },
+      { label: state.summary.models.sarima.label, data: state.testRows.map((r) => (isStatic ? r.sarima_static : r.sarima_pred)), borderColor: "#E67E22", borderWidth: 2, borderDash: [5, 3], pointRadius: 0 },
+      { label: state.summary.models.arima.label, data: state.testRows.map((r) => (isStatic ? r.arima_static : r.arima_pred)), borderColor: "#0F172A", borderWidth: 1.7, borderDash: [2, 3], pointRadius: 0 },
+    ];
+  }
+
+  state.charts.evalSplit = new Chart(ctx, {
+    type: "line",
+    data: { labels, datasets },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      layout: { padding: { top: 24 } },
+      interaction: { mode: "index", intersect: false },
+      plugins: {
+        legend: { position: "top" },
+        verticalMarker: markerOpt,
+        tooltip: { callbacks: { label: (c) => (c.parsed.y === null ? null : `${c.dataset.label}: ${fmtUSD(c.parsed.y, 2)}`) } },
+      },
+      scales: {
+        x: { grid: { display: false }, ticks: { maxTicksLimit: 10 } },
+        y: { grid: { color: "#E2E8F0" }, ticks: { callback: (v) => "$" + Number(v).toLocaleString("en-US") } },
+      },
+    },
+    plugins: [verticalMarkerPlugin],
+  });
+}
+
+function renderAdfAndSeasonality() {
+  const s = state.summary;
+  document.getElementById("adfTableBody").innerHTML = s.stationarity.tests
+    .map((t) => `
+      <tr>
+        <td><strong>${t.label}</strong></td>
+        <td>${t.statistic.toFixed(4)}</td>
+        <td>${t.p_value_display}</td>
+        <td>${t.critical_values["5%"].toFixed(4)}</td>
+        <td><span class="status-badge ${t.is_stationary ? "ok" : "warn"}">${t.is_stationary ? "Stasioner" : "Tidak Stasioner"}</span></td>
+      </tr>
+    `)
+    .join("");
+
+  document.getElementById("seasonalSummaryBox").innerHTML =
+    `<strong>Analisis Musiman (s=${s.seasonality.period}):</strong> ${s.seasonality.summary}`;
+}
+
+function renderAcfPacfChart() {
+  const ctx = document.getElementById("acfPacfChart");
+  if (state.charts.acfPacf) state.charts.acfPacf.destroy();
+
+  const ap = state.summary.acf_pacf;
+  const isAcf = state.acfSeries === "acf";
+  const vals = isAcf ? ap.acf : ap.pacf;
+  const sigSet = new Set(isAcf ? ap.significant_acf_lags : ap.significant_pacf_lags);
+
+  document.getElementById("acfPacfMeta").textContent =
+    `Batas signifikansi 95%: ±${ap.conf_bound.toFixed(4)} • Lag signifikan: [${(isAcf ? ap.significant_acf_lags : ap.significant_pacf_lags).join(", ")}]`;
+
+  state.charts.acfPacf = new Chart(ctx, {
+    type: "bar",
+    data: {
+      labels: ap.lags.map((l) => `L${l}`),
+      datasets: [
+        {
+          label: isAcf ? "ACF" : "PACF",
+          data: vals,
+          backgroundColor: ap.lags.map((l) => (sigSet.has(l) ? "#E67E22" : "#00897B")),
+          borderRadius: 3,
+        },
+        {
+          type: "line",
+          label: "+95% CI",
+          data: ap.lags.map(() => ap.conf_bound),
+          borderColor: "#64748B",
+          borderWidth: 1.2,
+          borderDash: [4, 4],
+          pointRadius: 0,
+        },
+        {
+          type: "line",
+          label: "-95% CI",
+          data: ap.lags.map(() => -ap.conf_bound),
+          borderColor: "#64748B",
+          borderWidth: 1.2,
+          borderDash: [4, 4],
+          pointRadius: 0,
+        },
+      ],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            label: (c) => `${c.dataset.label}: ${Number(c.parsed.y).toFixed(4)}`,
+          },
+        },
+      },
+      scales: {
+        x: { grid: { display: false }, ticks: { font: { size: 10 } } },
+        y: { grid: { color: "#E2E8F0" }, suggestedMin: -0.1, suggestedMax: 0.1 },
+      },
+    },
+  });
+}
+
+function renderCandidateTable() {
+  const s = state.summary;
+  const list = state.candFamily === "arima" ? s.candidate_models.arima_grid : s.candidate_models.sarima_grid;
+  const bestLabel = state.candFamily === "arima" ? s.models.arima.label : s.models.sarima.label;
+
+  document.getElementById("candidateTableBody").innerHTML = list
+    .map((c) => `
+      <tr class="${c.label === bestLabel ? "row-best" : ""}">
+        <td><strong>${c.label}</strong></td>
+        <td>${c.aic.toFixed(2)}</td>
+        <td>${c.bic.toFixed(2)}</td>
+        <td>${c.llf.toFixed(2)}</td>
+        <td><span class="status-badge ${c.converged ? "ok" : "warn"}">${c.label === bestLabel ? "Terpilih" : (c.converged ? "Konvergen" : "Cek")}</span></td>
+      </tr>
+    `)
+    .join("");
+}
+
+function renderEvalClassificationAndResid() {
+  const s = state.summary;
+  const dirKey = state.evalScheme === "rolling" ? "direction_rolling" : "direction_static";
+  const bestKey = s.selected_model.key;
+  const bestModel = s.models[bestKey];
+  const dBest = bestModel[dirKey];
+  const dArima = s.models.arima[dirKey];
+  const dSarima = s.models.sarima[dirKey];
+
+  document.getElementById("evalClsTableBody").innerHTML = `
+    <tr class="${bestKey === "sarima" ? "row-best" : ""}">
+      <td><strong>${s.models.sarima.label}</strong></td>
+      <td>${dSarima.accuracy.toFixed(2)}%</td>
+      <td>${dSarima.precision_weighted.toFixed(2)}%</td>
+      <td>${dSarima.recall_weighted.toFixed(2)}%</td>
+      <td><strong>${dSarima.f1_weighted.toFixed(2)}%</strong></td>
+    </tr>
+    <tr class="${bestKey === "arima" ? "row-best" : ""}">
+      <td><strong>${s.models.arima.label}</strong></td>
+      <td>${dArima.accuracy.toFixed(2)}%</td>
+      <td>${dArima.precision_weighted.toFixed(2)}%</td>
+      <td>${dArima.recall_weighted.toFixed(2)}%</td>
+      <td><strong>${dArima.f1_weighted.toFixed(2)}%</strong></td>
+    </tr>
+  `;
+
+  const cm = dBest.confusion_matrix;
+  document.getElementById("confusionMatrixGrid").innerHTML = `
+    <div class="cm-cell ok"><span>True Negative (${bestModel.label})</span><strong>${cm.tn} hari</strong></div>
+    <div class="cm-cell bad"><span>False Positive</span><strong>${cm.fp} hari</strong></div>
+    <div class="cm-cell warn"><span>False Negative</span><strong>${cm.fn} hari</strong></div>
+    <div class="cm-cell ok"><span>True Positive</span><strong>${cm.tp} hari</strong></div>
+  `;
+
+  const dg = bestModel.diagnostics;
+  document.getElementById("residualDiagBox").innerHTML =
+    `<strong>Uji Residual Ljung-Box (${bestModel.label}):</strong> ` +
+    `p-value lag 14 = <strong>${dg.ljung_box_p14}</strong>, lag 21 = <strong>${dg.ljung_box_p21}</strong> ` +
+    `(${dg.is_white_noise_p14 ? "residual bersifat white noise / tidak ada autokorelasi tersisa" : "masih terdapat pola autokorelasi pada residual"}).`;
 }
 
 function renderEvalErrorChart() {
   const ctx = document.getElementById("evalErrorBarChart");
   if (state.charts.evalError) state.charts.evalError.destroy();
 
-  const labels = state.test2025.map((r) => r.date);
-  const errs = state.test2025.map((r) => ((r.pred_close - r.actual_close) / r.actual_close) * 100);
-  const colors = state.test2025.map((r) =>
+  const labels = state.testRows.map((r) => r.date);
+  const errs = state.testRows.map((r) => ((r.pred_close - r.actual_close) / r.actual_close) * 100);
+  const colors = state.testRows.map((r) =>
     r.ape_pct <= 1.5 ? "#00897B" : r.ape_pct <= 3.0 ? "#F59E0B" : "#E11D48"
   );
 
@@ -1013,7 +1155,7 @@ function renderEvalErrorChart() {
     type: "bar",
     data: {
       labels,
-      datasets: [{ label: "Selisih Prediksi (%)", data: errs, backgroundColor: colors, borderRadius: 3 }],
+      datasets: [{ label: "Selisih Prediksi (%)", data: errs, backgroundColor: colors, borderRadius: 2 }],
     },
     options: {
       responsive: true,
@@ -1031,7 +1173,7 @@ function renderEvalErrorChart() {
 }
 
 function renderEvalDetailTable() {
-  let rows = [...state.test2025].reverse();
+  let rows = [...state.testRows].reverse();
   if (state.evalFilter !== "all") {
     rows = rows.filter((r) => r.verdict === state.evalFilter);
   }
@@ -1045,9 +1187,9 @@ function renderEvalDetailTable() {
       return `
         <tr>
           <td><a class="date-jump" onclick="jumpToForecastDate('${r.date}')">${r.date}</a></td>
-          <td>${fmtUSD(r.base_close, 2)}</td>
           <td>${fmtUSD(r.actual_close, 2)}</td>
-          <td>${fmtUSD(r.pred_close, 2)}</td>
+          <td>${fmtUSD(r.sarima_pred, 2)}</td>
+          <td>${fmtUSD(r.arima_pred, 2)}</td>
           <td>${fmtSignedUSD(r.diff_usd)}</td>
           <td>${r.ape_pct.toFixed(2)}%</td>
           <td>${fmtUSD(r.low90)} – ${fmtUSD(r.high90)}</td>

@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Bitcoin Forecasting Dashboard</title>
-  <link rel="stylesheet" href="css/style.css?v=2" />
+  <title>Bitcoin Forecasting Dashboard — ARIMA/SARIMA</title>
+  <link rel="stylesheet" href="css/style.css?v=3" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
 </head>
 <body>
@@ -32,7 +32,7 @@
 
     <!-- Status Loading / Error -->
     <div id="loadingBanner" class="status-banner">
-      Sedang memuat data dari <code>data/btc_daily.csv</code>, <code>data/test_2025.csv</code>, dan <code>data/forecast.csv</code>...
+      Sedang memuat data dari <code>data/btc_daily.csv</code>, <code>data/test_results.csv</code>, <code>data/forecast.csv</code>, dan <code>data/model_summary.json</code>...
     </div>
 
     <!-- ================================================================ -->
@@ -44,42 +44,42 @@
       <div class="kpi-grid">
         <article class="kpi-card">
           <div class="kpi-label">Harga Terakhir</div>
-          <div class="kpi-value" id="kpiLatestPrice">$47,605.73</div>
+          <div class="kpi-value" id="kpiLatestPrice">-</div>
           <div class="kpi-sub">
             <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>
             </svg>
-            <span id="kpiLatestMeta">12 Des 2026</span>
+            <span id="kpiLatestMeta">-</span>
           </div>
         </article>
 
         <article class="kpi-card">
           <div class="kpi-label">Prediksi t+1</div>
-          <div class="kpi-value" id="kpiNextPrice">$47,977.33</div>
+          <div class="kpi-value" id="kpiNextPrice">-</div>
           <div class="kpi-sub">
             <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>
             </svg>
-            <span id="kpiNextDate">13 Des 2026</span>
+            <span id="kpiNextDate">-</span>
           </div>
         </article>
 
         <article class="kpi-card">
           <div class="kpi-label">Perubahan Prediksi</div>
-          <div class="kpi-value" id="kpiNextChangePct">+0.78%</div>
+          <div class="kpi-value" id="kpiNextChangePct">-</div>
           <div class="kpi-sub trend-sub" id="kpiNextChangeWrap">
             <svg class="icon-sm trend-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
               <polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/>
             </svg>
-            <span id="kpiNextChangeUsd">+$371.60</span>
+            <span id="kpiNextChangeUsd">-</span>
           </div>
         </article>
 
         <article class="kpi-card">
-          <div class="kpi-label">MAPE Uji</div>
-          <div class="kpi-value" id="kpiTestMape">1.70%</div>
+          <div class="kpi-label">MAPE Uji (Model Terbaik)</div>
+          <div class="kpi-value" id="kpiTestMape">-</div>
           <div class="kpi-sub">
-            <span id="kpiBaselineMape">Baseline: 1.67%</span>
+            <span id="kpiBaselineMape">-</span>
           </div>
         </article>
       </div>
@@ -87,13 +87,14 @@
       <!-- Baris 2: Grafik Utama + Ringkasan Proyeksi -->
       <div class="grid-main-asym">
         <div class="card">
-          <div class="card-head">
-            <h2 class="card-title">Harga Historis &amp; Proyeksi</h2>
+          <div class="card-head wrap-head">
+            <h2 class="card-title" id="overviewChartTitle">Harga Historis &amp; Proyeksi</h2>
             <div class="btn-group pill-group" id="overviewRangeGroup">
-              <button class="chip-btn" data-range="7">7D</button>
               <button class="chip-btn" data-range="30">30D</button>
               <button class="chip-btn active" data-range="90">90D</button>
               <button class="chip-btn" data-range="365">1Y</button>
+              <button class="chip-btn" data-range="split">Split 2020–2025</button>
+              <button class="chip-btn" data-range="test">Uji Aktual vs Pred</button>
             </div>
           </div>
 
@@ -101,7 +102,7 @@
             <canvas id="overviewTrendChart"></canvas>
           </div>
 
-          <div class="custom-legend">
+          <div class="custom-legend" id="overviewChartLegend">
             <span class="legend-item">
               <span class="legend-line solid-teal"></span> Aktual
             </span>
@@ -115,26 +116,33 @@
         </div>
 
         <div class="card summary-side-card">
-          <h2 class="card-title">Ringkasan Proyeksi</h2>
+          <div>
+            <h2 class="card-title">Ringkasan Proyeksi</h2>
+            <p class="card-desc" id="summaryModelLabel">-</p>
+          </div>
 
           <div class="projection-list">
             <div class="projection-row">
               <span class="proj-label">7 hari</span>
-              <span class="proj-value" id="sumProj7d">$48,299.45</span>
+              <span class="proj-value" id="sumProj7d">-</span>
             </div>
             <div class="projection-row">
               <span class="proj-label">30 hari</span>
-              <span class="proj-value" id="sumProj30d">$48,549.34</span>
+              <span class="proj-value" id="sumProj30d">-</span>
             </div>
             <div class="projection-row">
               <span class="proj-label">90 hari</span>
-              <span class="proj-value" id="sumProj90d">$49,393.40</span>
+              <span class="proj-value" id="sumProj90d">-</span>
+            </div>
+            <div class="projection-row">
+              <span class="proj-label">1 tahun</span>
+              <span class="proj-value" id="sumProj365d">-</span>
             </div>
           </div>
 
           <div class="interval-highlight">
             <div class="interval-title">Interval t+1 (90%)</div>
-            <div class="interval-range" id="sumInterval1d">$43,253 – $53,217</div>
+            <div class="interval-range" id="sumInterval1d">-</div>
           </div>
         </div>
       </div>
@@ -142,40 +150,47 @@
       <!-- Baris 3: Evaluasi Model Ringkas + Catatan Forecasting -->
       <div class="grid-2col">
         <div class="card">
-          <h3 class="card-title">Evaluasi Model</h3>
+          <div class="card-head wrap-head">
+            <h3 class="card-title">Evaluasi Model</h3>
+            <span class="meta-period" id="miniModelBadge">-</span>
+          </div>
           <div class="eval-summary-layout">
             <div class="mape-box">
-              <div class="mape-box-title">MAPE</div>
+              <div class="mape-box-title">Perbandingan MAPE (Rolling 1-Step)</div>
               <div class="mape-box-row">
-                <span>Ensemble</span>
-                <strong id="miniMapeEnsemble">1.70%</strong>
+                <span id="miniSarimaName">SARIMA</span>
+                <strong id="miniMapeSarima">-</strong>
+              </div>
+              <div class="mape-box-row">
+                <span id="miniArimaName">ARIMA</span>
+                <strong id="miniMapeArima">-</strong>
               </div>
               <div class="mape-box-row">
                 <span>Naive baseline</span>
-                <strong id="miniMapeBaseline">1.67%</strong>
+                <strong id="miniMapeBaseline">-</strong>
               </div>
             </div>
 
             <div class="eval-mini-stat">
-              <div class="eval-mini-label">R²</div>
-              <div class="eval-mini-value" id="kpiTestR2">0.9018</div>
+              <div class="eval-mini-label">MAE</div>
+              <div class="eval-mini-value" id="kpiTestMae">-</div>
             </div>
 
             <div class="eval-mini-stat">
-              <div class="eval-mini-label">F1-Score</div>
-              <div class="eval-mini-value" id="kpiTestF1">49.07%</div>
+              <div class="eval-mini-label">RMSE</div>
+              <div class="eval-mini-value" id="kpiTestRmse">-</div>
             </div>
           </div>
         </div>
 
         <div class="card">
-          <div class="card-head">
+          <div class="card-head wrap-head">
             <h3 class="card-title">Catatan Forecasting</h3>
-            <span class="meta-period">
+            <span class="meta-period" id="overviewSplitMeta">
               <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>
               </svg>
-              Periode uji: Nov–Des 2025
+              <span id="overviewPeriodText">-</span>
             </span>
           </div>
 
@@ -183,7 +198,7 @@
             <svg class="callout-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>
             </svg>
-            <span id="forecastNoteText">Model belum mengungguli baseline.</span>
+            <span id="forecastNoteText">Memuat kesimpulan evaluasi model...</span>
           </div>
         </div>
       </div>
@@ -199,7 +214,7 @@
         <div class="card-head">
           <div>
             <h2 class="card-title">Pencarian Prediksi per Tanggal &amp; Rentang Masa Depan</h2>
-            <p class="card-desc" id="forecastLimitInfo">Pilih tanggal mana saja mulai historis hingga 5 tahun ke depan.</p>
+            <p class="card-desc" id="forecastLimitInfo">Pilih tanggal historis (2020–2025) atau proyeksi (2026–2030).</p>
           </div>
         </div>
 
@@ -231,18 +246,18 @@
           <div class="control-block">
             <label>Contoh Cepat:</label>
             <div class="quick-chips">
+              <button type="button" class="chip-btn" data-quick="2024-11-15">15 Nov 2024 (Uji)</button>
               <button type="button" class="chip-btn" data-quick="2025-11-15">15 Nov 2025 (Uji)</button>
-              <button type="button" class="chip-btn" data-quick="2026-01-25">25 Jan 2026</button>
-              <button type="button" class="chip-btn" data-quick="tomorrow">Besok (t+1)</button>
+              <button type="button" class="chip-btn" data-quick="tomorrow">t+1 (1 Jan 2026)</button>
               <button type="button" class="chip-btn" data-quick="+365">+1 Tahun</button>
-              <button type="button" class="chip-btn" data-quick="+1825">+5 Tahun</button>
+              <button type="button" class="chip-btn" data-quick="+1826">+5 Tahun</button>
             </div>
           </div>
         </div>
       </div>
 
       <div class="card" id="dateResultCard">
-        <div class="card-head">
+        <div class="card-head wrap-head">
           <div>
             <h3 class="card-title" id="resHeaderTitle">Hasil Pemeriksaan Tanggal</h3>
             <p class="card-desc" id="resHeaderDesc">-</p>
@@ -261,7 +276,7 @@
         <div class="card-head">
           <div>
             <h3 class="card-title">Ringkasan Proyeksi Masa Depan (1 Hari hingga 5 Tahun)</h3>
-            <p class="card-desc">Nilai estimasi beserta rentang ketidakpastian (Interval Prediksi 90%)</p>
+            <p class="card-desc" id="milestoneDesc">Perbandingan proyeksi model terbaik, ARIMA, dan interval prediksi 90%</p>
           </div>
         </div>
         <div class="table-wrap">
@@ -270,7 +285,8 @@
               <tr>
                 <th>Horizon</th>
                 <th>Tanggal Target</th>
-                <th>Proyeksi Harga ($)</th>
+                <th>Proyeksi Terbaik ($)</th>
+                <th>ARIMA ($)</th>
                 <th>Perubahan vs Terakhir</th>
                 <th>Batas Bawah 90% ($)</th>
                 <th>Batas Atas 90% ($)</th>
@@ -288,27 +304,135 @@
     <!-- ================================================================ -->
     <section id="tab-evaluation" class="tab-panel">
 
+      <!-- Baris 1: Informasi Model & Kualitas Data + Perbandingan ARIMA vs SARIMA -->
       <div class="grid-2col">
         <div class="card">
           <div class="card-head">
             <div>
-              <h2 class="card-title">Metrik Error Harga (Regresi) — Nov–Des 2025</h2>
-              <p class="card-desc">Perbandingan Walk-Forward, Static (Train Jan–Okt), dan Naive Baseline</p>
+              <h2 class="card-title">Informasi Model, Parameter &amp; Kualitas Data</h2>
+              <p class="card-desc">Hasil nyata dari pipeline Python statsmodels (2020–2025)</p>
+            </div>
+          </div>
+          <div class="kv-list" id="modelInfoList"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head wrap-head">
+            <div>
+              <h2 class="card-title">Perbandingan ARIMA vs SARIMA vs Naive</h2>
+              <p class="card-desc">Evaluasi pada data testing 1 Nov 2024 – 31 Des 2025</p>
+            </div>
+            <div class="btn-group" id="evalSchemeGroup">
+              <button class="chip-btn active" data-scheme="rolling">Rolling 1-Step</button>
+              <button class="chip-btn" data-scheme="static">Static Multi-Step</button>
             </div>
           </div>
           <div class="table-wrap">
             <table class="data-table">
               <thead>
                 <tr>
-                  <th>Metode</th>
+                  <th>Model</th>
                   <th>MAE ($)</th>
                   <th>RMSE ($)</th>
                   <th>MAPE (%)</th>
-                  <th>R² Score</th>
-                  <th>Interval 90%</th>
+                  <th>R²</th>
+                  <th>AIC</th>
+                  <th>BIC</th>
                 </tr>
               </thead>
               <tbody id="evalRegTableBody"></tbody>
+            </table>
+          </div>
+          <div class="diag-note" id="evalSelectionRationale"></div>
+        </div>
+      </div>
+
+      <!-- Baris 2: Grafik Pembagian Training/Testing & Aktual vs Prediksi -->
+      <div class="card">
+        <div class="card-head wrap-head">
+          <div>
+            <h3 class="card-title">Grafik Pembagian Data Training &amp; Testing (2020–2025)</h3>
+            <p class="card-desc">Training: 1 Jan 2020 – 31 Okt 2024 (1.766 hari) • Testing: 1 Nov 2024 – 31 Des 2025 (426 hari)</p>
+          </div>
+          <div class="btn-group" id="splitViewGroup">
+            <button class="chip-btn active" data-view="full">2020–2025 Penuh</button>
+            <button class="chip-btn" data-view="test_roll">Zoom Uji (Rolling)</button>
+            <button class="chip-btn" data-view="test_static">Zoom Uji (Static)</button>
+          </div>
+        </div>
+        <div class="chart-box chart-tall">
+          <canvas id="evalSplitChart"></canvas>
+        </div>
+      </div>
+
+      <!-- Baris 3: Uji Stasioneritas ADF, Musiman & ACF/PACF -->
+      <div class="grid-2col">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3 class="card-title">Uji Stasioneritas (ADF) &amp; Analisis Musiman</h3>
+              <p class="card-desc">Dihitung khusus pada data training (Jan 2020 – Okt 2024)</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Tahap Data</th>
+                  <th>ADF Stat</th>
+                  <th>p-value</th>
+                  <th>Kritis 5%</th>
+                  <th>Kesimpulan</th>
+                </tr>
+              </thead>
+              <tbody id="adfTableBody"></tbody>
+            </table>
+          </div>
+          <div class="diag-note" id="seasonalSummaryBox"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head wrap-head">
+            <div>
+              <h3 class="card-title">Grafik ACF &amp; PACF (Data Training d=1)</h3>
+              <p class="card-desc" id="acfPacfMeta">Identifikasi orde p dan q dengan batas signifikansi 95%</p>
+            </div>
+            <div class="btn-group" id="acfToggleGroup">
+              <button class="chip-btn active" data-series="acf">ACF</button>
+              <button class="chip-btn" data-series="pacf">PACF</button>
+            </div>
+          </div>
+          <div class="chart-box chart-mid">
+            <canvas id="acfPacfChart"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <!-- Baris 4: Tabel Kandidat AIC/BIC & Arah Pergerakan -->
+      <div class="grid-2col">
+        <div class="card">
+          <div class="card-head wrap-head">
+            <div>
+              <h3 class="card-title">Seleksi Kandidat Parameter (AIC &amp; BIC)</h3>
+              <p class="card-desc">Daftar kandidat model yang diuji pada data training</p>
+            </div>
+            <div class="btn-group" id="candFamilyGroup">
+              <button class="chip-btn active" data-family="arima">ARIMA</button>
+              <button class="chip-btn" data-family="sarima">SARIMA (s=7)</button>
+            </div>
+          </div>
+          <div class="table-wrap table-scroll-sm">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Model</th>
+                  <th>AIC</th>
+                  <th>BIC</th>
+                  <th>Log-Likelihood</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="candidateTableBody"></tbody>
             </table>
           </div>
         </div>
@@ -316,15 +440,15 @@
         <div class="card">
           <div class="card-head">
             <div>
-              <h2 class="card-title">Metrik Klasifikasi Arah (Naik vs Turun)</h2>
-              <p class="card-desc">Evaluasi ketepatan arah pergerakan harga harian pada 61 hari uji</p>
+              <h3 class="card-title">Diagnostik Residual &amp; Arah Harian</h3>
+              <p class="card-desc">Uji Ljung-Box pada training &amp; evaluasi arah pada data testing</p>
             </div>
           </div>
           <div class="table-wrap">
             <table class="data-table">
               <thead>
                 <tr>
-                  <th>Kategori / Kelas</th>
+                  <th>Model</th>
                   <th>Accuracy</th>
                   <th>Precision</th>
                   <th>Recall</th>
@@ -335,13 +459,15 @@
             </table>
           </div>
           <div class="cm-grid" id="confusionMatrixGrid"></div>
+          <div class="diag-note" id="residualDiagBox"></div>
         </div>
       </div>
 
+      <!-- Baris 5: Variansi Error Harian -->
       <div class="card">
         <div class="card-head">
           <div>
-            <h3 class="card-title">Variansi Error Harian (%) Sepanjang Periode Uji Nov–Des 2025</h3>
+            <h3 class="card-title">Variansi Error Harian (%) — Periode Uji Nov 2024 – Des 2025</h3>
             <p class="card-desc">Teal: Akurat (≤1.5%) • Kuning: Cukup Dekat (1.5–3%) • Merah: Meleset (&gt;3%)</p>
           </div>
         </div>
@@ -350,24 +476,26 @@
         </div>
       </div>
 
+      <!-- Baris 6: Tabel Hasil Uji Lengkap + Unduh CSV/JSON -->
       <div class="card">
         <div class="card-head wrap-head">
           <div>
-            <h3 class="card-title">Tabel Lengkap Hasil Uji Harian (November – Desember 2025)</h3>
+            <h3 class="card-title">Tabel Lengkap Hasil Uji Harian (Nov 2024 – Des 2025)</h3>
             <p class="card-desc">Filter berdasarkan status ketepatan atau cari tanggal tertentu</p>
           </div>
 
           <div class="eval-toolbar">
-            <input type="text" id="evalSearchInput" class="search-input" placeholder="Cari tanggal (mis. 2025-11)..." />
+            <input type="text" id="evalSearchInput" class="search-input" placeholder="Cari tanggal (mis. 2025-03)..." />
             <div class="btn-group" id="evalFilterGroup">
               <button class="chip-btn active" data-flt="all">Semua</button>
               <button class="chip-btn" data-flt="Akurat">Akurat</button>
               <button class="chip-btn" data-flt="Cukup Dekat">Cukup Dekat</button>
               <button class="chip-btn" data-flt="Meleset">Meleset</button>
             </div>
-            <a class="btn-outline-dark" href="data/test_2025.csv" download="test_2025.csv">Unduh test_2025.csv</a>
-            <a class="btn-outline-dark" href="data/forecast.csv" download="forecast.csv">Unduh forecast.csv</a>
-            <a class="btn-outline-dark" href="data/btc_daily.csv" download="btc_daily.csv">Unduh btc_daily.csv</a>
+            <a class="btn-outline-dark" href="data/test_results.csv" download="test_results.csv">test_results.csv</a>
+            <a class="btn-outline-dark" href="data/forecast.csv" download="forecast.csv">forecast.csv</a>
+            <a class="btn-outline-dark" href="data/btc_daily.csv" download="btc_daily.csv">btc_daily.csv</a>
+            <a class="btn-outline-dark" href="data/model_summary.json" download="model_summary.json">model_summary.json</a>
           </div>
         </div>
 
@@ -376,10 +504,10 @@
             <thead>
               <tr>
                 <th>Tanggal</th>
-                <th>Close H-1 ($)</th>
                 <th>Aktual ($)</th>
-                <th>Prediksi ($)</th>
-                <th>Selisih ($)</th>
+                <th>SARIMA ($)</th>
+                <th>ARIMA ($)</th>
+                <th>Selisih Best ($)</th>
                 <th>APE (%)</th>
                 <th>Interval 90% ($)</th>
                 <th>Arah</th>
@@ -396,9 +524,9 @@
   </main>
 
   <footer class="footer">
-    <span>Forecasting Harga Harian Bitcoin • Sumber Data: Kaggle (mczielinski/bitcoin-historical-data)</span>
+    <span>Forecasting Harga Harian Bitcoin (ARIMA / SARIMA) • Dataset: Kaggle (mczielinski/bitcoin-historical-data) • 2020–2025</span>
   </footer>
 
-  <script src="js/app.js?v=2"></script>
+  <script src="js/app.js?v=3"></script>
 </body>
 </html>
